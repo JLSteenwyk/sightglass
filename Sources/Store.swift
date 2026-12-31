@@ -1,0 +1,135 @@
+import AppKit
+import Combine
+
+struct ProviderState {
+    var status: ProviderStatus = .loading
+    var updatedAt: Date?
+    var isRefreshing = false
+    var isSigningIn = false
+    /// Set when a refresh failed but an earlier reading is still on screen.
+    var refreshProblem: String?
+}
+
+@MainActor
+final class Store: ObservableObject {
+    @Published private(set) var states: [ProviderID: ProviderState]
+    /// Services the user turned off. They aren't checked at all.
+    @Published private(set) var hidden: Set<ProviderID>
+    private var signInTasks: [ProviderID: Task<Void, Never>] = [:]
+
+    init(states: [ProviderID: ProviderState] = [:], hidden: Set<ProviderID> = []) {
+        self.hidden = hidden
+        self.states = Dictionary(uniqueKeysWithValues: ProviderID.allCases.map { ($0, states[$0] ?? ProviderState()) })
+    }
+
+    func state(_ id: ProviderID) -> ProviderState { states[id]! }
+
+    var shown: [ProviderID] { ProviderID.allCases.filter { !hidden.contains($0) } }
+
+    var isRefreshing: Bool { shown.contains { state($0).isRefreshing } }
+
+    static let hiddenKey = "hiddenServices"
+
+    static func savedHidden() -> Set<ProviderID> {
+        Set((UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []).compactMap(ProviderID.init))
+    }
+
+    func setShown(_ id: ProviderID, _ isShown: Bool) {
+        if isShown { hidden.remove(id) } else { hidden.insert(id) }
+        UserDefaults.standard.set(hidden.map(\.rawValue).sorted(), forKey: Self.hiddenKey)
+        if isShown { refresh(id) }
+    }
+
+    func refreshAll(ifOlderThan age: TimeInterval = 0) {
+        for id in shown {
+            if let last = state(id).updatedAt, Date().timeIntervalSince(last) < age { continue }
+            refresh(id)
+        }
+    }
+
+    func refresh(_ id: ProviderID) {
+        guard !state(id).isRefreshing else { return }
+        states[id]!.isRefreshing = true
+        Task {
+            let result = await Task.detached(priority: .utility) { Fetcher.fetch(id) }.value
+            apply(result, to: id)
+        }
+    }
+
+    func apply(_ result: ProviderStatus, to id: ProviderID) {
+        states[id]!.isRefreshing = false
+        if case .failed(let reason) = result, case .ready = state(id).status {
+            states[id]!.refreshProblem = reason
+            return
+        }
+        states[id]!.status = result
+        states[id]!.updatedAt = Date()
+        states[id]!.refreshProblem = nil
+    }
+
+    // MARK: Sign-in
+
+    /// Runs the CLI's own login in a Terminal window, because some logins ask for a code to be pasted back.
+    /// The script drops a marker file when it ends, which tells the app to refresh.
+    func signIn(_ id: ProviderID) {
+        guard let path = CLI.find(id.binary) else {
+            states[id]!.status = .notInstalled
+            return
+        }
+        let folder = CLI.workFolder.deletingLastPathComponent()
+        let script = folder.appendingPathComponent("sign-in-\(id.rawValue).command")
+        let marker = folder.appendingPathComponent("sign-in-\(id.rawValue).done")
+        try? FileManager.default.removeItem(at: marker)
+        do {
+            try Self.signInScript(id, path: path, marker: marker.path).write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        } catch {
+            states[id]!.status = .failed("Couldn't start sign-in: \(error.localizedDescription)")
+            return
+        }
+        NSWorkspace.shared.open([script], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+                                configuration: NSWorkspace.OpenConfiguration())
+
+        states[id]!.isSigningIn = true
+        signInTasks[id]?.cancel()
+        signInTasks[id] = Task {
+            for _ in 0..<600 where !FileManager.default.fileExists(atPath: marker.path) {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            try? FileManager.default.removeItem(at: marker)
+            states[id]!.isSigningIn = false
+            // The previous account's numbers must not outlive it if the next read fails.
+            states[id]!.status = .loading
+            refresh(id)
+        }
+    }
+
+    func cancelSignIn(_ id: ProviderID) {
+        signInTasks[id]?.cancel()
+        states[id]!.isSigningIn = false
+        refresh(id)
+    }
+
+    static func signInScript(_ id: ProviderID, path: String, marker: String) -> String {
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        let command = ([path] + id.loginArguments).map(quoted).joined(separator: " ")
+        return """
+        #!/bin/zsh
+        finish() { touch \(quoted(marker)); }
+        trap finish EXIT
+        trap 'exit 1' HUP INT TERM
+        clear
+        echo "\(appName): signing in to \(id.name)"
+        echo
+        if \(command); then
+          echo
+          echo "Done. You can close this window."
+        else
+          echo
+          echo "Sign-in didn't finish. Close this window and try again from \(appName)."
+        fi
+
+        """
+    }
+}

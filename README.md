@@ -1,0 +1,67 @@
+# Sightglass
+
+See how much Claude, Codex, Grok, Kimi and Antigravity usage you have left, from your Mac's menu bar.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
+  <img src="docs/panel-light.png" width="320" alt="The Sightglass panel. Claude has 72% left, Codex is running low at 18%, Grok has no subscription, Kimi has 50% left and Antigravity has 100% left.">
+</picture>
+
+A sight glass is the small window on the side of a tank that shows how full it is. This one sits in your menu bar.
+
+- **What's left:** the limit that will stop you first gets the big number. Other limits sit below it.
+- **When it resets:** a countdown and the exact time, plus any early resets Codex or Kimi says you can use.
+- **Warnings:** amber at 25% left, red at 10%.
+- **Signed out or no subscription:** each service says so and gives you a sign-in button.
+- **Only what you use:** turn services off under **Services** in the gear menu.
+
+## Install
+
+You need macOS 14 or later and Apple's Command Line Tools (`xcode-select --install`). Full Xcode isn't needed.
+
+```sh
+git clone https://github.com/JLSteenwyk/sightglass.git
+cd sightglass
+./build.sh install
+```
+
+This builds the app, puts it in `/Applications` and opens it. To start it automatically, choose **Open at Login** from the gear menu.
+
+Sightglass reads each service through its own command-line tool, so install the ones you use: [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli), [Grok](https://docs.x.ai/build/overview), [Kimi Code](https://github.com/MoonshotAI/kimi-code) or [Antigravity](https://antigravity.google/docs/cli).
+
+## How it works
+
+Every five minutes, Sightglass asks each tool for your current limits:
+
+| Service | Source |
+|---|---|
+| Claude | `claude auth status` and `claude -p /usage` |
+| Codex | `account/read` and `account/rateLimits/read` from `codex app-server` |
+| Grok | `_x.ai/billing` from `grok agent stdio` |
+| Kimi | the local server started by `kimi web --json`, which runs for about a second per check |
+| Antigravity | `agy usage --json` |
+
+These checks don't send a prompt to a model. Sightglass doesn't read your passwords, sign-in tokens or browser cookies, and it has no server or analytics of its own. Signing in runs the tool's own login command in Terminal.
+
+## Good to know
+
+- The services report percentages, not token counts, so that's what you see.
+- These sources aren't all stable, documented interfaces. An update to one of the tools can break its reading until Sightglass is updated.
+- Paid Grok and Kimi plans haven't been tested yet. If you have one and the number looks wrong, please open an issue.
+
+## Development
+
+```sh
+./build.sh run     # build and open from build/
+./build.sh test    # run the checks
+./build.sh live    # run the checks and print what your own tools report
+./build.sh icon    # redraw the app icon
+```
+
+`Sources/Core.swift` holds the parsers, `CLI.swift` runs the tools, `Store.swift` keeps the state and `Views.swift` draws the panel and menu bar icon.
+
+To add a service, add a case to `ProviderID`, a parser in `Core.swift`, a fetch in `CLI.swift` and a logo in `Assets/logos`.
+
+## Credits
+
+The service logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT). They are trademarks of their owners and are used only to identify each service. Sightglass is an independent project, not affiliated with Anthropic, OpenAI, xAI, Moonshot AI or Google.
