@@ -89,6 +89,27 @@ final class Store: ObservableObject {
         states[id]!.refreshProblem = nil
     }
 
+    // MARK: Keys
+
+    func saveKey(_ key: String, for id: ProviderID) {
+        do { try KeyStore.save(key, for: id) } catch {
+            states[id]!.status = .failed("macOS didn't let \(appName) save the key in your Keychain.")
+            return
+        }
+        states[id]!.status = .loading // the previous key's balance must not outlive it
+        refresh(id)
+    }
+
+    func removeKey(_ id: ProviderID) {
+        guard (try? KeyStore.remove(id)) != nil else { return }
+        states[id] = ProviderState(status: .signedOut)
+    }
+
+    func setNexusResets(_ isOn: Bool) {
+        UserDefaults.standard.set(isOn, forKey: API.nexusResetsKey)
+        refresh(.nexus)
+    }
+
     // MARK: Sign-in
 
     /// Runs the CLI's own login in a Terminal window, because some logins ask for a code to be pasted back.

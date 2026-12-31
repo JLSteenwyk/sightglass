@@ -1,6 +1,7 @@
 import Foundation
 
-// Runs the providers' own command-line tools. The app never reads their tokens or cookies.
+// Runs the providers' own command-line tools. The app doesn't read their tokens or cookies; the one exception is
+// the Nexus key, and only if the user turns on its reset times.
 
 enum CLIError: Error { case launch(String), timedOut, closed }
 
@@ -167,6 +168,10 @@ final class ToolSession {
 enum Fetcher {
     /// Blocks while the CLI runs; call off the main thread.
     static func fetch(_ id: ProviderID) -> ProviderStatus {
+        if id.usesKey {
+            do { return try KeyStore.read(id).map(API.openRouter) ?? .signedOut }
+            catch { return .failed("macOS didn't let \(appName) read your key from the Keychain.") }
+        }
         guard let path = CLI.find(id.binary) else { return .notInstalled }
         do {
             switch id {
@@ -177,6 +182,7 @@ enum Fetcher {
             case .antigravity:
                 return AntigravityParser.status(output: try CLI.run(path, ["usage", "--json"], timeout: 45, includingErrors: true))
             case .nexus: return try nexus(path)
+            case .openrouter: return .signedOut // handled above
             }
         } catch CLIError.timedOut, CLIError.closed {
             return .failed("\(id.name) didn't respond.")
@@ -256,7 +262,12 @@ enum Fetcher {
         let saved = files.filter { $0.lastPathComponent.wholeMatch(of: #/credit-standing-(cache|[0-9a-f]{16})\.json/#) != nil }
             .compactMap { try? String(contentsOf: $0, encoding: .utf8) }.compactMap(parseJSONObject)
         let newest = saved.max { ($0["fetchedAt"] as? Double ?? 0) < ($1["fetchedAt"] as? Double ?? 0) }
-        return NexusParser.status(report: report, usage: newest)
+        let status = NexusParser.status(report: report, usage: newest)
+        guard case .ready = status, UserDefaults.standard.bool(forKey: API.nexusResetsKey), let auth = report["auth"] as? JSONObject,
+              let account = auth["accountId"] as? String, let email = auth["email"] as? String,
+              let key = (try? CLI.run(path, ["key", "export", "--stored-only"], timeout: 15))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              key.hasPrefix("fw_") else { return status }
+        return NexusParser.adding(resets: API.nexusUsage(key: key, account: account, email: email), to: status)
     }
 
     private static let localOnly: URLSession = {

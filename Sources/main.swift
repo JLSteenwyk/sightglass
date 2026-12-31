@@ -75,5 +75,13 @@ MainActor.assumeIsolated {
     let delegate = AppDelegate()
     app.delegate = delegate // a weak reference; `delegate` lives until run() returns, at quit
     app.setActivationPolicy(.accessory)
+    // Never shown, but without it Command-V does nothing in the key field.
+    let edit = NSMenu(title: "Edit"), menu = NSMenu(), item = menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+    edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    item.submenu = edit
+    app.mainMenu = menu
     withExtendedLifetime(delegate) { app.run() }
 }

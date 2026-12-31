@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import SwiftUI
 
 // A plain executable, because XCTest needs full Xcode. `./build.sh test` runs it.
@@ -157,6 +158,71 @@ check("nexus offline", nexus("null", nil), .failed("Nexus couldn't reach Firewor
 check("nexus never passes off old numbers as new", [nexus("true", nexusUsage, age: 600), nexus("true", nil)], [.failed("Nexus didn't report your usage."), .failed("Nexus didn't report your usage.")])
 check("nexus plan without limits", nexus("true", #""status":"ok","monthlyUsedPercent":null,"sessionUsedPercent":null"#), .failed("Nexus doesn't report limits for this plan."))
 
+// MARK: Keys, and the two things read directly
+
+/// Stands in for the internet: answers from `replies` and notes every request.
+final class StubServer: URLProtocol {
+    nonisolated(unsafe) static var replies: [String: (code: Int, body: String)] = [:]
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        Self.requests.append(request)
+        guard let reply = Self.replies[url.host! + url.path] else { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
+        let isRedirect = reply.code == 302
+        let response = HTTPURLResponse(url: url, statusCode: reply.code, httpVersion: nil, headerFields: isRedirect ? ["Location": reply.body] : nil)!
+        if isRedirect { client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: reply.body)!), redirectResponse: response) }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: isRedirect ? Data() : Data(reply.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+API.session = API.makeSession(protocols: [StubServer.self])
+
+func openRouter(_ code: Int, _ body: String) -> ProviderStatus {
+    StubServer.replies = ["openrouter.ai/api/v1/credits": (code, body)]
+    return API.openRouter(key: "test-key")
+}
+func dollars(_ amount: Double) -> ProviderStatus { .ready(Usage(plan: nil, windows: [], credits: Credits(amount: amount, currency: "USD"))) }
+check("openrouter balance", openRouter(200, #"{"data":{"total_credits":50,"total_usage":37.75}}"#), dollars(12.25))
+check("openrouter gets the key", StubServer.requests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
+check("openrouter overdrawn", openRouter(200, #"{"data":{"total_credits":10,"total_usage":10.4}}"#), dollars(0))
+check("openrouter never topped up", openRouter(200, #"{"data":{"total_credits":0,"total_usage":0}}"#), .noSubscription(plan: nil))
+check("openrouter with only a free grant", openRouter(200, #"{"data":{"total_credits":0,"total_usage":0,"grant_credits":25,"grant_usage":5}}"#), dollars(20))
+check("openrouter wrong key", openRouter(401, #"{"error":{"message":"User not found.","code":401}}"#), .failed("OpenRouter didn't accept the key."))
+check("openrouter key without access", openRouter(403, "{}"), .failed("This key can't see your balance. Use a read-only management key."))
+check("openrouter trouble", [openRouter(500, "oops"), openRouter(200, "oops")], [.failed("OpenRouter had a problem (500)."), .failed("OpenRouter's balance was unreadable.")])
+StubServer.replies = [:]
+check("openrouter offline", API.openRouter(key: "test-key"), .failed("Couldn't reach OpenRouter."))
+StubServer.requests = []
+_ = openRouter(302, "https://elsewhere.example/api")
+check("a key never follows a redirect", StubServer.requests.map { $0.url!.host! }, ["openrouter.ai"])
+
+let nexusReady = ProviderStatus.ready(Usage(plan: nil, windows: nexusWindows(2.4, 48.87)))
+StubServer.replies = ["api.fireworks.ai/v1/accounts/acme/users": (200, #"{"users":[{"name":"accounts/acme/users/dev"}]}"#),
+                      "api.fireworks.ai/v1/accounts/acme/users/dev/nexusPlanUsage": (200, #"{"monthly":{"endTime":"2027-01-29T00:00:00Z","usedPercent":48.87},"rollingWindow":{"endTime":"2026-12-31T21:16:17Z","usedPercent":2.4}}"#)]
+if case .ready(let usage) = NexusParser.adding(resets: API.nexusUsage(key: "fw_test", account: "acme", email: "dev+a@example.com"), to: nexusReady) {
+    check("nexus reset times", usage.windows.map(\.resetsAt), [iso.date(from: "2026-12-31T21:16:17Z"), iso.date(from: "2027-01-29T00:00:00Z")])
+} else { check("nexus reset times", "no", "ready") }
+check("nexus looks up the right person", StubServer.requests.first { $0.url!.path.hasSuffix("/users") }?.url?.query, "filter=email%3D%22dev%2Ba%40example%2Ecom%22&pageSize=2")
+StubServer.replies["api.fireworks.ai/v1/accounts/acme/users"] = (200, #"{"users":[{"name":"accounts/acme/users/a"},{"name":"accounts/acme/users/b"}]}"#)
+check("nexus doesn't guess between people", API.nexusUsage(key: "fw_test", account: "acme", email: "dev@example.com") == nil, true)
+check("nexus keeps its limits without reset times", NexusParser.adding(resets: nil, to: nexusReady), nexusReady)
+check("nexus reset times are off by default", UserDefaults.standard.bool(forKey: API.nexusResetsKey), false)
+
+// A real Keychain item, under a name of its own and gone afterwards.
+KeyStore.service = "com.jlsteenwyk.sightglass.checks"
+try? KeyStore.remove(.openrouter)
+check("no key yet", try? KeyStore.read(.openrouter), .some(nil))
+check("without a key it asks for one", Fetcher.fetch(.openrouter), .signedOut)
+try? KeyStore.save("first", for: .openrouter)
+try? KeyStore.save("second", for: .openrouter)
+check("a new key replaces the old one", try? KeyStore.read(.openrouter), "second")
+try? KeyStore.remove(.openrouter)
+check("a removed key is gone", SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrService: KeyStore.service] as CFDictionary, nil), errSecItemNotFound)
+
 // MARK: Helpers
 
 check("countdown days", countdown(to: now.addingTimeInterval(5 * 86400 + 6 * 3600), from: now), "5d 6h")
@@ -167,7 +233,7 @@ let us = Locale(identifier: "en_US")
 let balances = [Credits(amount: 12543.9), Credits(amount: 940.7), Credits(amount: 1_299_999), Credits(amount: 12.4, currency: "USD"), Credits(amount: 0.29, currency: "USD"), Credits()]
 check("credit balances", balances.map { $0.figure(locale: us) }, ["12,543", "940", "1.29M", "$12.40", "$0.29", nil])
 check("credit balances in the menu bar", balances.map { $0.shortText(locale: us) }, ["12.5K", "940 cr", "1.29M", "$12", "$0.29", "cr"])
-check("services that sell credits", ProviderID.allCases.filter { $0.creditsURL != nil }, [.claude, .codex, .grok, .kimi, .nexus])
+check("services that sell credits", ProviderID.allCases.filter { $0.creditsURL != nil }, [.claude, .codex, .grok, .kimi, .nexus, .openrouter])
 check("the shell's PATH is searched too", CLI.searchPaths.contains("/usr/bin"), true)
 check("missing CLI", CLI.find("claude", in: ["/nonexistent"]), nil)
 check("output is read in full", try! CLI.run("/bin/sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' a"], timeout: 10).count, 300_000)
@@ -203,13 +269,16 @@ try? FileManager.default.removeItem(at: sandbox)
     check("a hidden service leaves the menu bar", menuBarReadings(Store(states: [.grok: ProviderState(status: .ready(good))], hidden: [.grok])), [])
     let ordered = Store(states: [.claude: ProviderState(status: .ready(good)), .grok: ProviderState(status: .ready(good))], order: [.grok, .grok, .claude])
     check("the menu bar follows the order", menuBarReadings(ordered).map(\.id), [.grok, .claude])
-    check("services missing from a saved order are added", ordered.order, [.grok, .claude, .codex, .kimi, .antigravity, .nexus])
+    check("services missing from a saved order are added", ordered.order, [.grok, .claude, .codex, .kimi, .antigravity, .nexus, .openrouter])
     var spent = good
     spent.windows[0].usedPercent = 100
     spent.credits = Credits(amount: 5000)
     let onCredits = menuBarReadings(Store(states: [.codex: ProviderState(status: .ready(spent))]))
     check("the menu bar switches to credits", onCredits, [MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 5000))])
     check("being on credits isn't a warning", menuBarImage(onCredits, showsNumbers: true).isTemplate, true)
+    let balances = [12.25, 0].map { menuBarReadings(Store(states: [.openrouter: ProviderState(status: dollars($0))])) }
+    check("openrouter's balance is in the menu bar", balances.map { $0.map(\.number) }, [["$12"], ["$0.00"]])
+    check("an empty balance is a warning", balances.map { $0[0].level.warning }, [nil, "Used up"])
     check("every logo loads", ProviderID.allCases.filter { $0.logo.representations.isEmpty }, [])
     check("warning colors survive in the menu bar", [60.0, 20].map { menuBarImage([MenuBarReading(id: .grok, left: $0)], showsNumbers: true).isTemplate }, [true, false])
     check("levels", [100, 25.5, 25, 10, 0.4].map { Level(left: $0).warning }, [nil, nil, "Running low", "Nearly out", "Used up"])
@@ -248,13 +317,36 @@ final class ClickableView<Content: View>: NSHostingView<Content> {
         settle(0.3)
     }
     drag(row: 0, by: 2)
-    check("drag down two places", store.order, [.codex, .grok, .claude, .kimi, .antigravity, .nexus])
+    check("drag down two places", store.order, [.codex, .grok, .claude, .kimi, .antigravity, .nexus, .openrouter])
     drag(row: 4, by: -9)
-    check("drag past the top stops at the top", store.order, [.antigravity, .codex, .grok, .claude, .kimi, .nexus])
+    check("drag past the top stops at the top", store.order, [.antigravity, .codex, .grok, .claude, .kimi, .nexus, .openrouter])
     drag(row: 1, by: 0.3)
-    check("a small nudge changes nothing", store.order, [.antigravity, .codex, .grok, .claude, .kimi, .nexus])
-    check("hidden services stay hidden", store.shown, [.antigravity, .codex, .claude, .kimi, .nexus])
+    check("a small nudge changes nothing", store.order, [.antigravity, .codex, .grok, .claude, .kimi, .nexus, .openrouter])
+    check("hidden services stay hidden", store.shown, [.antigravity, .codex, .claude, .kimi, .nexus, .openrouter])
     check("the order is saved", Store.savedOrder(), store.order)
+    window.orderOut(nil)
+}
+
+/// Types a key into the real field and presses Return.
+@MainActor func keyEntryChecks() {
+    StubServer.replies = ["openrouter.ai/api/v1/credits": (200, #"{"data":{"total_credits":50,"total_usage":37.75}}"#)]
+    let store = Store(states: [.openrouter: ProviderState(status: .signedOut)])
+    let view = NSHostingView(rootView: ProviderView(id: .openrouter, state: store.state(.openrouter), store: store, now: Date(), animates: false, isAddingKey: true).frame(width: 284))
+    let window = ActiveWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: 0), size: view.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFrontRegardless()
+    func settle(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    settle(0.3)
+    let field = window.firstResponder as? NSTextView
+    check("the key field is ready to type in", field != nil, true)
+    field?.insertText("  typed-key\n".trimmingCharacters(in: .newlines), replacementRange: field!.selectedRange())
+    settle(0.1)
+    field?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    settle(1)
+    check("the typed key is saved without stray spaces", try? KeyStore.read(.openrouter), "typed-key")
+    check("and the balance appears", store.state(.openrouter).status, dollars(12.25))
+    store.removeKey(.openrouter)
+    check("removing the key clears the balance", [store.state(.openrouter).status, Fetcher.fetch(.openrouter)], [.signedOut, .signedOut])
     window.orderOut(nil)
 }
 
@@ -291,11 +383,14 @@ MainActor.assumeIsolated {
     _ = NSApplication.shared
     storeChecks()
     dragChecks()
+    keyEntryChecks()
     let arguments = CommandLine.arguments.dropFirst()
     if arguments.contains("live") {
         let lock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: ProviderID.allCases.count) { i in
-            let id = ProviderID.allCases[i], start = Date(), status = Fetcher.fetch(id)
+        // Not OpenRouter: its key belongs to the app, and macOS would ask before letting this read it.
+        let tools = ProviderID.allCases.filter { !$0.usesKey }
+        DispatchQueue.concurrentPerform(iterations: tools.count) { i in
+            let id = tools[i], start = Date(), status = Fetcher.fetch(id)
             lock.lock(); print("live  \(id.name) (\(String(format: "%.1f", Date().timeIntervalSince(start)))s): \(status)"); lock.unlock()
         }
     }
@@ -327,6 +422,17 @@ MainActor.assumeIsolated {
             let strip = NSImageView(image: menuBarImage([MenuBarReading(id: .claude, left: 50), MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 12_500)),
                                                          MenuBarReading(id: .grok, left: 18), MenuBarReading(id: .kimi, left: 0, credits: Credits(amount: 940))], showsNumbers: true))
             picture(AnyView(HStack { MenuBarSample(view: strip) }.padding(8).background(dark ? Color(red: 0.12, green: 0.4, blue: 0.66) : Color(white: 0.93))), "menubar-credits-\(dark ? "dark" : "light")", folder, dark: dark)
+        }
+        for dark in [false, true] {
+            var nexusLimits = Usage(plan: nil, windows: nexusWindows(2.4, 48.87))
+            nexusLimits.windows[0].resetsAt = soon
+            nexusLimits.windows[1].resetsAt = later
+            for (name, status) in [("balance", dollars(12.25)), ("empty", dollars(0)), ("nokey", .signedOut), ("nocredits", .noSubscription(plan: nil)),
+                                   ("badkey", .failed("This key can't see your balance. Use a read-only management key."))] {
+                picture([.nexus: shown(.ready(nexusLimits)), .openrouter: shown(status)], "openrouter-\(name)-\(dark ? "dark" : "light")", folder, dark: dark)
+            }
+            let entry = ProviderView(id: .openrouter, state: shown(.signedOut), store: Store(), now: Date(), animates: false, isAddingKey: true)
+            picture(AnyView(entry.padding(18).frame(width: 320).background(Color(nsColor: .windowBackgroundColor))), "openrouter-entry-\(dark ? "dark" : "light")", folder, dark: dark)
         }
         let readings = [MenuBarReading(id: .claude, left: 72), MenuBarReading(id: .codex, left: 18), MenuBarReading(id: .grok, left: 6),
                         MenuBarReading(id: .kimi, left: 50), MenuBarReading(id: .antigravity, left: 100), MenuBarReading(id: .nexus, left: 51)]

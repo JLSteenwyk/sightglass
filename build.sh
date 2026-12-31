@@ -29,7 +29,7 @@ mkdir -p build
 
 case "${1:-build}" in
   test|live)
-    $SWIFTC Sources/{Core,CLI,Store,Views}.swift Tests/main.swift -o build/checks
+    $SWIFTC Sources/{Core,CLI,API,Store,Views}.swift Tests/main.swift -o build/checks
     exec build/checks "$@"
     ;;
   icon)

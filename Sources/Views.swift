@@ -125,7 +125,7 @@ struct PanelFooter: View {
                     .disabled(store.isRefreshing)
                     .help("Refresh now")
                     .accessibilityLabel("Refresh now")
-                SettingsMenu(isCustomizing: $isCustomizing)
+                SettingsMenu(store: store, isCustomizing: $isCustomizing)
             }
         }
         .padding(.horizontal, 18)
@@ -205,9 +205,12 @@ struct ProviderView: View {
     let store: Store
     let now: Date
     let animates: Bool
+    @State var isAddingKey = false
 
     var body: some View {
-        if state.isSigningIn {
+        if isAddingKey {
+            KeyEntry(id: id, store: store, isShown: $isAddingKey)
+        } else if state.isSigningIn {
             row("Finish signing in using the Terminal window that opened.") {
                 Button("Cancel") { store.cancelSignIn(id) }
             }
@@ -238,7 +241,9 @@ struct ProviderView: View {
                     Link("Get It", destination: id.installURL).font(.system(size: 11)).foregroundStyle(Level.fine.color)
                 }
             case .signedOut:
-                row("Signed out") { signInButton("Sign In…") }
+                row(id.usesKey ? "Add a key to see your balance." : "Signed out") { signInButton(id.usesKey ? "Add Key…" : "Sign In…") }
+            case .noSubscription where id.usesKey:
+                row("No credits yet", link: ("Buy credits", id.plansURL)) { signInButton("Change Key…") }
             case .noSubscription(let plan):
                 row(plan == "API key" ? "No subscription, only an API key" : "No subscription",
                     link: ("See plans", id.plansURL)) { signInButton("Switch Account…") }
@@ -275,7 +280,45 @@ struct ProviderView: View {
     }
 
     private func signInButton(_ title: String) -> some View {
-        Button(title) { store.signIn(id) }.fixedSize()
+        Button(id.usesKey && title == "Sign In…" ? "Change Key…" : title) {
+            if id.usesKey { isAddingKey = true } else { store.signIn(id) }
+        }
+        .fixedSize()
+    }
+}
+
+struct KeyEntry: View {
+    let id: ProviderID
+    let store: Store
+    @Binding var isShown: Bool
+    @State private var key = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ProviderName(id: id)
+            SecureField("Paste your key", text: $key).textFieldStyle(.roundedBorder).focused($isFocused).onSubmit(save)
+                .accessibilityLabel("\(id.name) key")
+            Text("Use a read-only management key: it can't spend credits or change your account. It's kept in your Keychain and sent only to \(id.name).")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Link("Get a key", destination: id.installURL).font(.system(size: 11)).foregroundStyle(Level.fine.color)
+                Spacer()
+                Button("Cancel") { isShown = false }
+                Button("Save", action: save).disabled(trimmed.isEmpty)
+            }
+            .controlSize(.small)
+        }
+        .onAppear { isFocused = true }
+        .onDisappear { key = "" }
+    }
+
+    private var trimmed: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        store.saveKey(trimmed, for: id)
+        isShown = false
     }
 }
 
@@ -283,7 +326,7 @@ struct ProviderView: View {
 
 /// The tightest limit gets the big number and the gauge. The rest follow as slim rows.
 /// Once the plan runs out and credits take over, the credits get the big number. They have no
-/// "full" to measure against, so there's no gauge.
+/// "full" to measure against, so there's no gauge. Services with no plan only ever have credits.
 struct UsageView: View {
     let id: ProviderID
     let usage: Usage
@@ -292,8 +335,9 @@ struct UsageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let main = usage.headline {
-                let level = Level(left: main.leftPercent), credits = usage.creditsInUse
+            let main = usage.headline, credits = usage.creditsInUse
+            if main != nil || credits != nil {
+                let level = credits?.isEmpty == true ? .empty : main.map { Level(left: $0.leftPercent) } ?? .fine
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .lastTextBaseline, spacing: 0) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -304,10 +348,10 @@ struct UsageView: View {
                                 }
                             }
                             HStack(spacing: 6) {
-                                Text(main.label).foregroundStyle(.secondary)
+                                Text(main?.label ?? "Pay as you go").foregroundStyle(.secondary)
                                 if let warning = level.warning {
                                     HStack(spacing: 3) {
-                                        if credits == nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(level.color) }
+                                        if credits == nil || credits?.isEmpty == true { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(level.color) }
                                         Text(warning)
                                     }
                                 }
@@ -319,28 +363,32 @@ struct UsageView: View {
                             if let figure = credits.figure() { bigNumber(figure, credits.unit, size: 26, spacing: 4) } else {
                                 Text("On credits").font(.system(size: 20, weight: .semibold, design: .rounded)).fixedSize()
                             }
-                        } else {
+                        } else if let main {
                             bigNumber("\(Int(main.leftPercent.rounded(.down)))", "% left", size: 32, spacing: 1)
                         }
                     }
-                    if credits == nil { LevelGauge(left: main.leftPercent, color: level.color, animates: animates) }
-                    HStack {
-                        if let date = main.resetsAt {
-                            Text("Resets in \(countdown(to: date, from: now))")
-                            Spacer()
-                            Text(resetMoment(date)).foregroundStyle(.secondary)
-                        } else if let text = main.resetText {
-                            Text("Resets \(text)")
-                        } else if id == .nexus {
-                            Text("Nexus's tool doesn't report reset times").foregroundStyle(.secondary)
+                    if let main, credits == nil { LevelGauge(left: main.leftPercent, color: level.color, animates: animates) }
+                    if let main {
+                        HStack {
+                            if let date = main.resetsAt {
+                                Text("Resets in \(countdown(to: date, from: now))")
+                                Spacer()
+                                Text(resetMoment(date)).foregroundStyle(.secondary)
+                            } else if let text = main.resetText {
+                                Text("Resets \(text)")
+                            } else if id == .nexus {
+                                let isOn = UserDefaults.standard.bool(forKey: API.nexusResetsKey)
+                                Text(isOn ? "Reset times aren't available right now" : "Nexus's tool doesn't report reset times").foregroundStyle(.secondary)
+                                    .help(isOn ? "" : "You can turn them on under Advanced in the gear menu.")
+                            }
                         }
+                        .font(.system(size: 11)).monospacedDigit()
                     }
-                    .font(.system(size: 11)).monospacedDigit()
                 }
                 .accessibilityElement(children: .combine)
 
-                ForEach(usage.windows.filter { $0.id != main.id }) { window in
-                    SlimRow(window: window, showsReset: window.resetsAt != main.resetsAt, now: now)
+                ForEach(usage.windows.filter { $0.id != main?.id }) { window in
+                    SlimRow(window: window, showsReset: window.resetsAt != main?.resetsAt, now: now)
                 }
             }
             extras
@@ -471,6 +519,7 @@ struct LevelGauge: View {
 // MARK: - Settings
 
 struct SettingsMenu: View {
+    @ObservedObject var store: Store
     @Binding var isCustomizing: Bool
     @AppStorage("showPercentages") private var showPercentages = true
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
@@ -481,6 +530,12 @@ struct SettingsMenu: View {
             Divider()
             Toggle("Show Percentages in Menu Bar", isOn: $showPercentages)
             Toggle("Open at Login", isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))
+            if showsNexusResets || hasKey {
+                Menu("Advanced") {
+                    if showsNexusResets { Toggle("Show Nexus Reset Times…", isOn: Binding(get: { nexusResets }, set: setNexusResets)) }
+                    if hasKey { Button("Remove OpenRouter Key") { store.removeKey(.openrouter) } }
+                }
+            }
             Divider()
             Button("Quit \(appName)") { NSApp.terminate(nil) }
         } label: {
@@ -490,6 +545,29 @@ struct SettingsMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Settings")
+    }
+
+    @AppStorage(API.nexusResetsKey) private var nexusResets = false
+
+    /// Only for people who use Nexus.
+    private var showsNexusResets: Bool {
+        if nexusResets { return true }
+        if case .ready = store.state(.nexus).status { return store.shown.contains(.nexus) }
+        return false
+    }
+
+    private var hasKey: Bool { ![.signedOut, .loading].contains(store.state(.openrouter).status) }
+
+    private func setNexusResets(_ isOn: Bool) {
+        if isOn {
+            let alert = NSAlert()
+            alert.messageText = "Show Nexus reset times?"
+            alert.informativeText = "Nexus's own tool doesn't report them. If you turn this on, \(appName) gets your Nexus key from that tool at each check and uses it, with your account's email address, to ask Fireworks. Both are sent only to Fireworks, and the key isn't saved."
+            alert.addButton(withTitle: "Turn On")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        store.setNexusResets(isOn)
     }
 
     private func setOpensAtLogin(_ enabled: Bool) {
@@ -520,16 +598,16 @@ struct MenuBarReading: Equatable {
         return credits.figure().map { "\(id.name) \($0) \(credits.unit) left" } ?? "\(id.name) on credits"
     }
 
-    /// Credits still work, so running on them isn't a warning.
-    var level: Level { credits == nil ? Level(left: left) : .fine }
+    /// Credits still work, so running on them isn't a warning until they're gone.
+    var level: Level { credits.map { $0.isEmpty ? .empty : .fine } ?? Level(left: left) }
 }
 
 /// Only services with a reading appear.
 @MainActor
 func menuBarReadings(_ store: Store) -> [MenuBarReading] {
     store.shown.compactMap { id in
-        guard case .ready(let usage) = store.state(id).status, let window = usage.headline else { return nil }
-        return MenuBarReading(id: id, left: window.leftPercent, credits: usage.creditsInUse)
+        guard case .ready(let usage) = store.state(id).status, usage.headline != nil || usage.credits != nil else { return nil }
+        return MenuBarReading(id: id, left: usage.headline?.leftPercent ?? 0, credits: usage.creditsInUse)
     }
 }
 

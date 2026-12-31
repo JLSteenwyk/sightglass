@@ -6,7 +6,7 @@ let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? Strin
 // Models and parsers. Nothing here touches the network, the disk or the UI, so Tests/ can cover it.
 
 enum ProviderID: String, CaseIterable, Identifiable {
-    case claude, codex, grok, kimi, antigravity, nexus
+    case claude, codex, grok, kimi, antigravity, nexus, openrouter
     var id: String { rawValue }
 
     var name: String {
@@ -17,8 +17,12 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .kimi: return "Kimi"
         case .antigravity: return "Antigravity"
         case .nexus: return "Nexus"
+        case .openrouter: return "OpenRouter"
         }
     }
+
+    /// Read with a key the user adds, because it has no command-line tool that reports the balance.
+    var usesKey: Bool { self == .openrouter }
 
     var binary: String { self == .antigravity ? "agy" : rawValue }
 
@@ -32,6 +36,7 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .kimi: return URL(string: "https://www.kimi.com/code")!
         case .antigravity: return URL(string: "https://antigravity.google/pricing")!
         case .nexus: return URL(string: "https://nexus.fireworks.ai/plans")!
+        case .openrouter: return URL(string: "https://openrouter.ai/settings/credits")!
         }
     }
 
@@ -44,9 +49,11 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .kimi: return URL(string: "https://www.kimi.com/membership/subscription?tab=quota")
         case .antigravity: return nil
         case .nexus: return URL(string: "https://nexus.fireworks.ai/settings/billing")
+        case .openrouter: return URL(string: "https://openrouter.ai/settings/credits")
         }
     }
 
+    /// Where to get the command-line tool, or the key.
     var installURL: URL {
         switch self {
         case .claude: return URL(string: "https://code.claude.com/docs/en/setup")!
@@ -55,6 +62,7 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .kimi: return URL(string: "https://github.com/MoonshotAI/kimi-code")!
         case .antigravity: return URL(string: "https://antigravity.google/docs/cli")!
         case .nexus: return URL(string: "https://docs.fireworks.ai/nexus/cli")!
+        case .openrouter: return URL(string: "https://openrouter.ai/settings/management-keys")!
         }
     }
 }
@@ -80,6 +88,8 @@ struct Credits: Equatable {
     var currency: String? = nil
 
     var unit: String { currency == nil ? "credits" : "in credits" }
+
+    var isEmpty: Bool { amount.map { $0 < 0.01 } ?? false }
 
     /// "12,543", "1.29M" or "$12.40". Rounds down, like the percentages.
     func figure(locale: Locale = .current) -> String? {
@@ -117,8 +127,8 @@ struct Usage: Equatable {
         return (planWide.isEmpty ? windows : planWide).min { $0.leftPercent < $1.leftPercent }
     }
 
-    /// Set once the plan has run out and credits are what's left.
-    var creditsInUse: Credits? { (headline?.leftPercent ?? 100) < 1 ? credits : nil }
+    /// Set once the plan has run out and credits are what's left, or when there's no plan, only credits.
+    var creditsInUse: Credits? { (headline?.leftPercent ?? 0) < 1 ? credits : nil }
 }
 
 enum ProviderStatus: Equatable {
@@ -410,6 +420,41 @@ enum NexusParser {
         guard !windows.isEmpty else { return .failed("Nexus doesn't report limits for this plan.") }
         let standing = (report["creditStanding"] as? JSONObject)?["status"] as? String
         return .ready(Usage(plan: nil, windows: windows, credits: standing == "available" ? Credits() : nil))
+    }
+}
+
+extension NexusParser {
+    /// Fills in reset times from Fireworks' own reply, which the tool reads but doesn't pass on.
+    static func adding(resets reply: JSONObject?, to status: ProviderStatus) -> ProviderStatus {
+        guard case .ready(var usage) = status, let reply else { return status }
+        for (index, window) in usage.windows.enumerated() {
+            let source = reply[window.id == "monthlyUsedPercent" ? "monthly" : "rollingWindow"] as? JSONObject
+            usage.windows[index].resetsAt = (source?["endTime"] as? String).flatMap(parseISODate)
+        }
+        return .ready(usage)
+    }
+}
+
+// MARK: - OpenRouter
+
+enum OpenRouterParser {
+    /// The reply to `/api/v1/credits`. `code` is nil when there was no answer.
+    static func status(code: Int?, body: JSONObject) -> ProviderStatus {
+        switch code {
+        case nil: return .failed("Couldn't reach OpenRouter.")
+        case 401: return .failed("OpenRouter didn't accept the key.")
+        case 403: return .failed("This key can't see your balance. Use a read-only management key.")
+        case 200:
+            guard let data = body["data"] as? JSONObject, let bought = number(data["total_credits"]), let used = number(data["total_usage"]) else {
+                return .failed("OpenRouter's balance was unreadable.")
+            }
+            // Free grants can be limited to certain models, so they only count when nothing was bought.
+            let granted = number(data["grant_credits"]) ?? 0
+            if bought <= 0, granted <= 0 { return .noSubscription(plan: nil) }
+            let left = bought > 0 ? bought - used : granted - (number(data["grant_usage"]) ?? 0)
+            return .ready(Usage(plan: nil, windows: [], credits: Credits(amount: max(0, left), currency: "USD")))
+        case let code?: return .failed("OpenRouter had a problem (\(code)).")
+        }
     }
 }
 
