@@ -59,8 +59,9 @@ Two things aren't available from any of these tools. Both are off until you set 
 - These sources aren't all stable, documented interfaces. An update to one of the tools can break its reading until Sightglass is updated.
 - Nexus's tool doesn't report when limits reset. You can [turn that on](#keys).
 - After you update Sightglass, macOS may ask whether it can use your OpenRouter key. Choose **Always Allow**.
+- Grok's tool can leave out how much you've used, such as when a plan has just started. You'll see "Not reported" until it says, with your plan and reset time.
 - Claude and Nexus say when they're using credits but not how many are left, so you'll see "On credits" with no balance. Antigravity's credits aren't covered.
-- Paid Grok, Kimi and Nexus plans and real OpenRouter balances haven't been tested yet. If you have one and the number looks wrong, please open an issue.
+- Paid Kimi and Nexus plans and real OpenRouter balances haven't been tested yet. If you have one and the number looks wrong, please open an issue.
 
 ## Development
 

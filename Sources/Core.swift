@@ -76,6 +76,8 @@ struct UsageWindow: Identifiable, Equatable {
     var resetText: String? = nil
     /// Limits that cover the whole plan drive the menu bar number; single-model limits do not.
     var isPlanWide = true
+    /// false when the service names the limit but leaves out how much is used.
+    var isReported = true
 
     var leftPercent: Double { min(100, max(0, 100 - usedPercent)) }
 }
@@ -356,16 +358,15 @@ enum GrokParser {
         let config = result["config"] as? JSONObject ?? [:]
         let used = number(config["creditUsagePercent"])
         if isFreePlan(tier), tier != nil || used == nil { return .noSubscription(plan: "Free") }
-        // Never guess 0% used: a missing number would read as a full allowance.
-        guard let used else { return .failed("Grok didn't report how much you've used.") }
-
         let period = config["currentPeriod"] as? JSONObject
         let kind = (period?["type"] as? String ?? "").replacingOccurrences(of: "USAGE_PERIOD_TYPE_", with: "")
         let end = (period?["end"] ?? config["billingPeriodEnd"]) as? String
+        guard used != nil || end != nil else { return .failed("Grok didn't report how much you've used.") }
         let prepaid = number((config["prepaidBalance"] as? JSONObject)?["val"]) ?? 0 // US cents
         return .ready(Usage(plan: displayPlan(tier),
                             windows: [UsageWindow(id: "grok", label: kind.isEmpty ? "Limit" : kind.capitalized,
-                                                  usedPercent: used, resetsAt: end.flatMap(parseISODate))],
+                                                  // Never guess 0% used. The number is missing on a new plan, but maybe at other times too.
+                                                  usedPercent: used ?? 0, resetsAt: end.flatMap(parseISODate), isReported: used != nil)],
                             credits: prepaid > 0 ? Credits(amount: prepaid / 100, currency: "USD") : nil))
     }
 }

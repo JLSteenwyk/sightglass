@@ -95,8 +95,10 @@ check("grok paid", GrokParser.status(response: json("{\"result\":{\"config\":{\"
 if case .ready(let usage) = GrokParser.status(response: json("{\"result\":{\"config\":{\"creditUsagePercent\":100,\"prepaidBalance\":{\"val\":1240},\(period)},\"subscription_tier\":\"SuperGrok\"}}")) {
     check("grok credits are in cents", usage.creditsInUse, Credits(amount: 12.4, currency: "USD"))
 } else { check("grok credits", "no", "ready") }
-check("grok paid without a number is not 100% left", GrokParser.status(response: json("{\"result\":{\"config\":{\(period)},\"subscription_tier\":\"SuperGrok\"}}")),
-      .failed("Grok didn't report how much you've used."))
+let grokUnreported = GrokParser.status(response: json("{\"result\":{\"config\":{\(period),\"prepaidBalance\":{\"val\":0}},\"subscription_tier\":\"SuperGrok Heavy\"}}"))
+check("grok paid without a number keeps the plan and reset", grokUnreported,
+      .ready(Usage(plan: "SuperGrok Heavy", windows: [UsageWindow(id: "grok", label: "Weekly", usedPercent: 0, resetsAt: iso.date(from: "2027-01-03T00:00:00Z"), isReported: false)])))
+check("grok paid without anything", GrokParser.status(response: json(#"{"result":{"config":{},"subscription_tier":"SuperGrok"}}"#)), .failed("Grok didn't report how much you've used."))
 
 // MARK: Kimi
 
@@ -276,6 +278,8 @@ try? FileManager.default.removeItem(at: sandbox)
     let onCredits = menuBarReadings(Store(states: [.codex: ProviderState(status: .ready(spent))]))
     check("the menu bar switches to credits", onCredits, [MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 5000))])
     check("being on credits isn't a warning", menuBarImage(onCredits, showsNumbers: true).isTemplate, true)
+    let unreported = menuBarReadings(Store(states: [.grok: ProviderState(status: grokUnreported)]))
+    check("a missing number is a dash, not 100% or a warning", unreported.map { [$0.number, $0.level.warning ?? "fine", $0.summary] }, [["–", "fine", "Grok didn't report how much is left"]])
     let balances = [12.25, 0].map { menuBarReadings(Store(states: [.openrouter: ProviderState(status: dollars($0))])) }
     check("openrouter's balance is in the menu bar", balances.map { $0.map(\.number) }, [["$12"], ["$0.00"]])
     check("an empty balance is a warning", balances.map { $0[0].level.warning }, [nil, "Used up"])
@@ -444,6 +448,12 @@ MainActor.assumeIsolated {
             let mode = dark ? "dark" : "light"
             picture([.claude: shown(.ready(calm)), .codex: shown(.ready(codex)), .kimi: shown(.ready(kimi)), .antigravity: shown(.ready(antigravity)), .grok: shown(.noSubscription(plan: "Free"))], "typical-\(mode)", folder, dark: dark)
             picture([.claude: shown(.signedOut), .codex: shown(.failed("Codex didn't respond.")), .kimi: shown(.notInstalled)], "missing-\(mode)", folder, dark: dark)
+        }
+        for dark in [false, true] {
+            let mode = dark ? "dark" : "light", heavy = Usage(plan: "SuperGrok Heavy", windows: [UsageWindow(id: "g", label: "Weekly", usedPercent: 0, resetsAt: later, isReported: false)])
+            picture([.claude: shown(.ready(calm)), .grok: shown(.ready(heavy))], "unreported-\(mode)", folder, dark: dark)
+            let strip = NSImageView(image: menuBarImage([MenuBarReading(id: .claude, left: 44), MenuBarReading(id: .grok, left: nil), MenuBarReading(id: .antigravity, left: 98)], showsNumbers: true))
+            picture(AnyView(HStack { MenuBarSample(view: strip) }.padding(8).background(dark ? Color(red: 0.12, green: 0.4, blue: 0.66) : Color(white: 0.93))), "menubar-unreported-\(mode)", folder, dark: dark)
         }
         func usedUp(_ credits: Credits, _ label: String, resets: Int? = nil) -> ProviderState {
             shown(.ready(Usage(plan: "Pro Max", windows: [UsageWindow(id: "u", label: label, usedPercent: 100, resetsAt: later)], credits: credits, bankedResets: resets)))

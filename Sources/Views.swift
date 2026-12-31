@@ -366,6 +366,9 @@ struct UsageView: View {
                             if let figure = credits.figure() { bigNumber(figure, credits.unit, size: 26, spacing: 4) } else {
                                 Text("On credits").font(.system(size: 20, weight: .semibold, design: .rounded)).fixedSize()
                             }
+                        } else if let main, !main.isReported {
+                            Text("Not reported").font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(.secondary).fixedSize()
+                                .help("\(id.name)'s tool left out how much you've used.")
                         } else if let main {
                             bigNumber("\(Int(main.leftPercent.rounded(.down)))", "% left", size: 32, spacing: 1)
                         }
@@ -373,7 +376,7 @@ struct UsageView: View {
                     if let credits {
                         if let share = credits.share { Coins(share: share, color: credits.isEmpty ? level.color : Color(nsColor: .credits), animates: animates) }
                     } else if let main {
-                        LevelGauge(left: main.leftPercent, color: level.color, animates: animates)
+                        LevelGauge(left: main.isReported ? main.leftPercent : 0, color: main.isReported ? level.color : .secondary, animates: animates)
                     }
                     if let main {
                         HStack {
@@ -623,19 +626,20 @@ struct SettingsMenu: View {
 
 struct MenuBarReading: Equatable {
     var id: ProviderID
-    var left: Double
+    /// nil when the service didn't say.
+    var left: Double?
     /// Set when the plan has run out and credits have taken over.
     var credits: Credits? = nil
 
-    var number: String { credits?.shortText() ?? "\(Int(left.rounded(.down)))" }
+    var number: String { credits?.shortText() ?? left.map { "\(Int($0.rounded(.down)))" } ?? "–" }
 
     var summary: String {
-        guard let credits else { return "\(id.name) \(percentText(left)) left" }
+        guard let credits else { return left.map { "\(id.name) \(percentText($0)) left" } ?? "\(id.name) didn't report how much is left" }
         return credits.figure().map { "\(id.name) \($0) \(credits.unit) left" } ?? "\(id.name) on credits"
     }
 
     /// Credits still work, so running on them isn't a warning until they're gone.
-    var level: Level { credits.map { $0.isEmpty ? .empty : .fine } ?? Level(left: left) }
+    var level: Level { credits.map { $0.isEmpty ? .empty : .fine } ?? left.map(Level.init) ?? .fine }
 }
 
 /// Only services with a reading appear.
@@ -643,7 +647,8 @@ struct MenuBarReading: Equatable {
 func menuBarReadings(_ store: Store) -> [MenuBarReading] {
     store.shown.compactMap { id in
         guard case .ready(let usage) = store.state(id).status, usage.headline != nil || usage.credits != nil else { return nil }
-        return MenuBarReading(id: id, left: usage.headline?.leftPercent ?? 0, credits: usage.creditsInUse)
+        let left = usage.headline.map { $0.isReported ? $0.leftPercent : nil } ?? 0
+        return MenuBarReading(id: id, left: left, credits: usage.creditsInUse)
     }
 }
 
@@ -681,9 +686,9 @@ func menuBarImage(_ readings: [MenuBarReading], showsNumbers: Bool) -> NSImage {
             } else {
                 color.withAlphaComponent(0.35).setFill()
                 NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
-                if reading.left > 0 {
+                if let left = reading.left, left > 0 {
                     color.setFill()
-                    NSBezierPath(roundedRect: NSRect(x: x, y: track.minY, width: max(2.5, markWidth * reading.left / 100), height: track.height),
+                    NSBezierPath(roundedRect: NSRect(x: x, y: track.minY, width: max(2.5, markWidth * left / 100), height: track.height),
                                  xRadius: 1.25, yRadius: 1.25).fill()
                 }
             }

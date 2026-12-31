@@ -228,7 +228,13 @@ enum Fetcher {
     private static func grok(_ path: String) throws -> ProviderStatus {
         let session = try ToolSession(path, ["agent", "stdio"], timeout: 25)
         defer { session.close() }
-        _ = try session.call("initialize", ["protocolVersion": 1, "clientCapabilities": JSONObject()])
+        let hello = try session.call("initialize", ["protocolVersion": 1, "clientCapabilities": JSONObject()])
+        // Signing in again with the saved login makes the tool look up the plan. It otherwise repeats
+        // the last one it saw, so a new subscription can stay "Free" for about an hour.
+        let methods = (hello["result"] as? JSONObject)?["authMethods"] as? [JSONObject] ?? []
+        if methods.contains(where: { $0["id"] as? String == "cached_token" }) {
+            _ = try session.call("authenticate", ["methodId": "cached_token"])
+        }
         return GrokParser.status(response: try session.call("_x.ai/billing"))
     }
 
