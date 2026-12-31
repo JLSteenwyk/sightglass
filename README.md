@@ -12,6 +12,7 @@ A sight glass is the small window on the side of a tank that shows how full it i
 - **What's left:** the limit that will stop you first gets the big number. Other limits sit below it.
 - **When it resets:** a countdown and the exact time, plus any early resets Codex or Kimi says you can use.
 - **Warnings:** amber at 25% left, red at 10%.
+- **Credits:** when your plan runs out and you have credits, the panel and menu bar switch to your credit balance, then back when the plan resets. A link opens the service's page for buying more.
 - **Signed out or no subscription:** each service says so and gives you a sign-in button.
 - **Your services, your order:** choose **Customize Services** in the gear menu to drag them into order or turn some off. The menu bar follows the same order.
 
@@ -47,6 +48,7 @@ These checks don't send a prompt to a model. Sightglass doesn't read your passwo
 
 - The services report percentages, not token counts, so that's what you see.
 - These sources aren't all stable, documented interfaces. An update to one of the tools can break its reading until Sightglass is updated.
+- Claude says when it's using credits but not how many are left, so you'll see "On credits" with no balance. Antigravity's credits aren't covered.
 - Paid Grok and Kimi plans haven't been tested yet. If you have one and the number looks wrong, please open an issue.
 
 ## Development

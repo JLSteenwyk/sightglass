@@ -33,6 +33,17 @@ enum ProviderID: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Where a subscriber buys credits. nil for Antigravity, which only sells them on some plans and doesn't say which one you have.
+    var creditsURL: URL? {
+        switch self {
+        case .claude: return URL(string: "https://claude.ai/settings/usage")
+        case .codex: return URL(string: "https://chatgpt.com/settings/usage")
+        case .grok: return URL(string: "https://grok.com/?_s=usage")
+        case .kimi: return URL(string: "https://www.kimi.com/membership/subscription?tab=quota")
+        case .antigravity: return nil
+        }
+    }
+
     var installURL: URL {
         switch self {
         case .claude: return URL(string: "https://code.claude.com/docs/en/setup")!
@@ -57,10 +68,41 @@ struct UsageWindow: Identifiable, Equatable {
     var leftPercent: Double { min(100, max(0, 100 - usedPercent)) }
 }
 
+/// Bought usage that takes over when the plan's own limits run out.
+struct Credits: Equatable {
+    /// nil when the service says credits are in use but not how many are left.
+    var amount: Double?
+    /// nil when the service counts credits rather than money.
+    var currency: String? = nil
+
+    var unit: String { currency == nil ? "credits" : "in credits" }
+
+    /// "12,543", "1.29M" or "$12.40". Rounds down, like the percentages.
+    func figure(locale: Locale = .current) -> String? {
+        guard let amount else { return nil }
+        if let currency { return amount.formatted(.currency(code: currency).rounded(rule: .down).locale(locale)) }
+        if amount >= 1_000_000 { return compact(amount, locale) }
+        return amount.formatted(.number.precision(.fractionLength(0)).rounded(rule: .down).locale(locale))
+    }
+
+    /// For the menu bar: "12.5K", "940 cr" or "$12". Small counts say "cr" so they don't read as a percentage.
+    func shortText(locale: Locale = .current) -> String {
+        guard let amount, let figure = figure(locale: locale) else { return "cr" }
+        if let currency {
+            return amount < 10 ? figure : amount.formatted(.currency(code: currency).precision(.fractionLength(0)).rounded(rule: .down).locale(locale))
+        }
+        return amount < 1000 ? "\(figure) cr" : compact(amount, locale)
+    }
+
+    private func compact(_ amount: Double, _ locale: Locale) -> String {
+        amount.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).rounded(rule: .down).locale(locale))
+    }
+}
+
 struct Usage: Equatable {
     var plan: String?
     var windows: [UsageWindow]
-    var credits: Double? = nil
+    var credits: Credits? = nil
     /// Resets the user can choose to spend early. nil when the provider does not report them.
     var bankedResets: Int? = nil
     var bankedResetExpiry: Date? = nil
@@ -70,6 +112,9 @@ struct Usage: Equatable {
         let planWide = windows.filter(\.isPlanWide)
         return (planWide.isEmpty ? windows : planWide).min { $0.leftPercent < $1.leftPercent }
     }
+
+    /// Set once the plan has run out and credits are what's left.
+    var creditsInUse: Credits? { (headline?.leftPercent ?? 100) < 1 ? credits : nil }
 }
 
 enum ProviderStatus: Equatable {
@@ -126,7 +171,9 @@ enum ClaudeParser {
         let subscription = auth["subscriptionType"] as? String
         let windows = parseWindows(usage, now: now)
         if !windows.isEmpty {
-            return .ready(Usage(plan: displayPlan(auth["planTier"] as? String ?? subscription), windows: windows))
+            // Claude says when it has moved on to credits, which it calls overages here, but not the balance.
+            return .ready(Usage(plan: displayPlan(auth["planTier"] as? String ?? subscription), windows: windows,
+                                credits: usage.contains("using your overages") ? Credits() : nil))
         }
         if isFreePlan(subscription) {
             let usesAPIKey = auth["authMethod"] as? String != "claude.ai"
@@ -215,11 +262,12 @@ enum CodexParser {
 
         let credits = main["credits"] as? JSONObject
         let hasCredits = credits?["hasCredits"] as? Bool == true && credits?["unlimited"] as? Bool != true
+        let balance = hasCredits ? number(credits?["balance"]) ?? 0 : 0
         let banked = limits["rateLimitResetCredits"] as? JSONObject
         let expiries = (banked?["credits"] as? [JSONObject] ?? []).compactMap { number($0["expiresAt"]) }
         guard !windows.isEmpty else { return .failed("Codex didn't report any limits.") }
         return .ready(Usage(plan: displayPlan(plan), windows: windows,
-                            credits: hasCredits ? number(credits?["balance"]) : nil,
+                            credits: balance >= 1 ? Credits(amount: balance) : nil,
                             bankedResets: number(banked?["availableCount"]).map { Int($0) },
                             bankedResetExpiry: expiries.min().map { Date(timeIntervalSince1970: $0) }))
     }
@@ -270,11 +318,11 @@ enum GrokParser {
         let period = config["currentPeriod"] as? JSONObject
         let kind = (period?["type"] as? String ?? "").replacingOccurrences(of: "USAGE_PERIOD_TYPE_", with: "")
         let end = (period?["end"] ?? config["billingPeriodEnd"]) as? String
-        let prepaid = number((config["prepaidBalance"] as? JSONObject)?["val"]) ?? 0
+        let prepaid = number((config["prepaidBalance"] as? JSONObject)?["val"]) ?? 0 // US cents
         return .ready(Usage(plan: displayPlan(tier),
                             windows: [UsageWindow(id: "grok", label: kind.isEmpty ? "Limit" : kind.capitalized,
                                                   usedPercent: used, resetsAt: end.flatMap(parseISODate))],
-                            credits: prepaid > 0 ? prepaid : nil))
+                            credits: prepaid > 0 ? Credits(amount: prepaid / 100, currency: "USD") : nil))
     }
 }
 
@@ -292,14 +340,18 @@ enum KimiParser {
         if let level = number(info?["userLevel"]), level <= (number(info?["goodsVersion"]) == 2 ? 15 : 10) {
             return .noSubscription(plan: "Free")
         }
-        let limits = (usage["quota"] as? JSONObject)?["usages"] as? JSONObject ?? [:]
+        let quota = usage["quota"] as? JSONObject
+        let limits = quota?["usages"] as? JSONObject ?? [:]
         let windows = [("limit5h", "5-hour"), ("limit7d", "Weekly"), ("monthTotal", "Monthly")].compactMap { key, label -> UsageWindow? in
             guard let entry = limits[key] as? JSONObject, let ratio = number(entry["usedRatio"]) else { return nil }
             return UsageWindow(id: key, label: label, usedPercent: ratio * 100, resetsAt: (entry["resetAt"] as? String).flatMap(parseISODate))
         }
         guard !windows.isEmpty else { return .failed("Kimi didn't report any limits.") }
         let available = cards?["available_cards"] as? [JSONObject]
+        let extra = quota?["extraUsage"] as? JSONObject
+        let cents = number(extra?["balanceCents"]) ?? 0
         return .ready(Usage(plan: displayPlan(info?["userLevelName"] as? String), windows: windows,
+                            credits: cents > 0 ? Credits(amount: cents / 100, currency: extra?["currency"] as? String ?? "USD") : nil,
                             bankedResets: available?.count,
                             bankedResetExpiry: available?.compactMap { ($0["expired_at"] as? String).flatMap(parseISODate) }.min()))
     }

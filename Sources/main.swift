@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateMenuBar() {
         let readings = menuBarReadings(store)
-        let summary = readings.map { "\($0.id.name) \(percentText($0.left)) left" }.joined(separator: ", ")
+        let summary = readings.map(\.summary).joined(separator: ", ")
         let image = readings.isEmpty
             ? NSImage(systemSymbolName: "gauge.with.dots.needle.67percent", accessibilityDescription: nil)
             : menuBarImage(readings, showsNumbers: UserDefaults.standard.bool(forKey: "showPercentages"))

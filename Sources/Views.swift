@@ -63,7 +63,7 @@ struct ProviderName: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(nsImage: id.logo).resizable().renderingMode(.template).frame(width: 15, height: 15).accessibilityHidden(true)
-            Text(id.name).font(.system(size: 14, weight: .semibold))
+            Text(id.name).font(.system(size: 14, weight: .semibold)).fixedSize()
         }
     }
 }
@@ -282,6 +282,8 @@ struct ProviderView: View {
 // MARK: - Usage
 
 /// The tightest limit gets the big number and the gauge. The rest follow as slim rows.
+/// Once the plan runs out and credits take over, the credits get the big number. They have no
+/// "full" to measure against, so there's no gauge.
 struct UsageView: View {
     let id: ProviderID
     let usage: Usage
@@ -291,21 +293,21 @@ struct UsageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let main = usage.headline {
-                let level = Level(left: main.leftPercent)
+                let level = Level(left: main.leftPercent), credits = usage.creditsInUse
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack(alignment: .lastTextBaseline) {
+                    HStack(alignment: .lastTextBaseline, spacing: 0) {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 ProviderName(id: id)
                                 if let plan = usage.plan {
-                                    Text(plan).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    Text(plan).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
                             HStack(spacing: 6) {
                                 Text(main.label).foregroundStyle(.secondary)
                                 if let warning = level.warning {
                                     HStack(spacing: 3) {
-                                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(level.color)
+                                        if credits == nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(level.color) }
                                         Text(warning)
                                     }
                                 }
@@ -313,15 +315,15 @@ struct UsageView: View {
                             .font(.system(size: 11))
                         }
                         Spacer(minLength: 8)
-                        HStack(alignment: .firstTextBaseline, spacing: 1) {
-                            Text("\(Int(main.leftPercent.rounded(.down)))")
-                                .font(.system(size: 32, weight: .semibold, design: .rounded)).monospacedDigit()
-                                .kerning(-0.5)
-                            Text("% left").font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+                        if let credits {
+                            if let figure = credits.figure() { bigNumber(figure, credits.unit, size: 26, spacing: 4) } else {
+                                Text("On credits").font(.system(size: 20, weight: .semibold, design: .rounded)).fixedSize()
+                            }
+                        } else {
+                            bigNumber("\(Int(main.leftPercent.rounded(.down)))", "% left", size: 32, spacing: 1)
                         }
-                        .fixedSize()
                     }
-                    LevelGauge(left: main.leftPercent, color: level.color, animates: animates)
+                    if credits == nil { LevelGauge(left: main.leftPercent, color: level.color, animates: animates) }
                     HStack {
                         if let date = main.resetsAt {
                             Text("Resets in \(countdown(to: date, from: now))")
@@ -343,17 +345,45 @@ struct UsageView: View {
         }
     }
 
+    private func bigNumber(_ figure: String, _ unit: String, size: Double, spacing: Double) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: spacing) {
+            Text(figure).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit().kerning(-0.5)
+            Text(unit).font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+        }
+        .fixedSize()
+    }
+
     @ViewBuilder private var extras: some View {
-        if usage.credits != nil || usage.bankedResets != nil {
-            HStack(spacing: 6) {
-                if let credits = usage.credits { Text("\(Int(credits).formatted()) credits") }
-                Spacer(minLength: 0)
-                if let resets = usage.bankedResets {
-                    if resets > 0 { Image(systemName: "arrow.counterclockwise.circle.fill").foregroundStyle(Level.fine.color) }
-                    Text(earlyResets(resets)).foregroundStyle(resets > 0 ? .primary : .secondary)
-                }
+        if usage.credits != nil || id.creditsURL != nil || usage.bankedResets != nil {
+            // Side by side when both fit, otherwise one above the other.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { creditsNote; Spacer(minLength: 12); resetsNote }
+                VStack(alignment: .leading, spacing: 8) { creditsNote; resetsNote }
             }
             .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+
+    private var creditsNote: some View {
+        // Already the big number once they're in use.
+        let balance = usage.creditsInUse == nil ? usage.credits : nil
+        return HStack(spacing: 6) {
+            if let balance, let figure = balance.figure() { Text("\(figure) \(balance.unit)") }
+            if let url = id.creditsURL {
+                Link(balance == nil ? "Buy credits" : "Buy more", destination: url).foregroundStyle(Level.fine.color)
+                    .accessibilityLabel("Buy \(id.name) credits")
+            }
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder private var resetsNote: some View {
+        if let resets = usage.bankedResets {
+            HStack(spacing: 6) {
+                if resets > 0 { Image(systemName: "arrow.counterclockwise.circle.fill").foregroundStyle(Level.fine.color) }
+                Text(earlyResets(resets)).foregroundStyle(resets > 0 ? .primary : .secondary)
+            }
+            .fixedSize()
         }
     }
 
@@ -478,6 +508,18 @@ struct SettingsMenu: View {
 struct MenuBarReading: Equatable {
     var id: ProviderID
     var left: Double
+    /// Set when the plan has run out and credits have taken over.
+    var credits: Credits? = nil
+
+    var number: String { credits?.shortText() ?? "\(Int(left.rounded(.down)))" }
+
+    var summary: String {
+        guard let credits else { return "\(id.name) \(percentText(left)) left" }
+        return credits.figure().map { "\(id.name) \($0) \(credits.unit) left" } ?? "\(id.name) on credits"
+    }
+
+    /// Credits still work, so running on them isn't a warning.
+    var level: Level { credits == nil ? Level(left: left) : .fine }
 }
 
 /// Only services with a reading appear.
@@ -485,20 +527,19 @@ struct MenuBarReading: Equatable {
 func menuBarReadings(_ store: Store) -> [MenuBarReading] {
     store.shown.compactMap { id in
         guard case .ready(let usage) = store.state(id).status, let window = usage.headline else { return nil }
-        return MenuBarReading(id: id, left: window.leftPercent)
+        return MenuBarReading(id: id, left: window.leftPercent, credits: usage.creditsInUse)
     }
 }
 
 private func menuBarColor(_ reading: MenuBarReading) -> NSColor {
-    let level = Level(left: reading.left)
-    return level == .fine ? .labelColor : level.nsColor
+    reading.level == .fine ? .labelColor : reading.level.nsColor
 }
 
-/// Each service's logo over a small level bar, with the number beside it if wanted.
+/// Each service's logo over a small level bar, with the number beside it if wanted. On credits, dots replace the bar.
 func menuBarImage(_ readings: [MenuBarReading], showsNumbers: Bool) -> NSImage {
     let markWidth = 14.0, numberGap = 3.0, serviceGap = 8.0
     func number(_ r: MenuBarReading) -> NSAttributedString {
-        NSAttributedString(string: "\(Int(r.left.rounded(.down)))",
+        NSAttributedString(string: r.number,
                            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: menuBarColor(r)])
     }
     let widths = readings.map { markWidth + (showsNumbers ? numberGap + ceil(number($0).size().width) : 0) }
@@ -518,12 +559,17 @@ func menuBarImage(_ readings: [MenuBarReading], showsNumbers: Bool) -> NSImage {
             context.endTransparencyLayer()
 
             let track = NSRect(x: x, y: 0.5, width: markWidth, height: 2.5)
-            color.withAlphaComponent(0.35).setFill()
-            NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
-            if reading.left > 0 {
+            if reading.credits != nil {
                 color.setFill()
-                NSBezierPath(roundedRect: NSRect(x: x, y: track.minY, width: max(2.5, markWidth * reading.left / 100), height: track.height),
-                             xRadius: 1.25, yRadius: 1.25).fill()
+                for dot in 0..<3 { NSBezierPath(ovalIn: NSRect(x: x + Double(dot) * 5.75, y: track.minY, width: 2.5, height: 2.5)).fill() }
+            } else {
+                color.withAlphaComponent(0.35).setFill()
+                NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
+                if reading.left > 0 {
+                    color.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: x, y: track.minY, width: max(2.5, markWidth * reading.left / 100), height: track.height),
+                                 xRadius: 1.25, yRadius: 1.25).fill()
+                }
             }
             if showsNumbers {
                 let text = number(reading)
@@ -534,6 +580,6 @@ func menuBarImage(_ readings: [MenuBarReading], showsNumbers: Bool) -> NSImage {
         return true
     }
     // A template lets macOS tint it; that would erase the warning colors, so only when there are none.
-    image.isTemplate = readings.allSatisfy { Level(left: $0.left) == .fine }
+    image.isTemplate = readings.allSatisfy { $0.level == .fine }
     return image
 }

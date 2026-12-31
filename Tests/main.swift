@@ -36,6 +36,10 @@ if case .ready(let usage)? = claude {
     check("claude plan", usage.plan, "Max 20x")
     check("claude headline ignores a single-model limit", usage.headline?.label, "Weekly")
 } else { check("claude ready", "\(String(describing: claude))", "ready") }
+let overages = "You are currently using your overages to power your Claude Code usage. We will automatically switch you back\n\nCurrent week (all models): 100% used · resets Jan 6, 2027 at 4am (America/Los_Angeles)"
+if case .ready(let usage)? = ClaudeParser.status(auth: claudeIn, usage: overages, now: now) {
+    check("claude on credits, balance unknown", usage.creditsInUse, Credits())
+} else { check("claude overages", "no", "ready") }
 check("claude signed out", ClaudeParser.status(auth: json(#"{"loggedIn":false,"authMethod":"none"}"#), usage: nil), .signedOut)
 check("claude needs usage text", ClaudeParser.status(auth: claudeIn, usage: nil), nil)
 check("claude free", ClaudeParser.status(auth: json(#"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"free"}"#), usage: ""), .noSubscription(plan: "Free"))
@@ -63,10 +67,18 @@ if case .ready(let usage)? = CodexParser.status(account: codexIn, limits: codexL
     check("codex reset", usage.windows[0].resetsAt, Date(timeIntervalSince1970: 1_799_199_718))
     check("codex headline", usage.headline?.label, "Weekly")
     check("codex plan", usage.plan, "Pro Max")
-    check("codex credits", usage.credits, 1250.5)
+    check("codex credits", usage.credits, Credits(amount: 1250.5))
+    check("credits wait until the plan runs out", usage.creditsInUse, nil)
     check("codex early resets", usage.bankedResets, 2)
     check("codex earliest expiry", usage.bankedResetExpiry, Date(timeIntervalSince1970: 1_799_800_000))
 } else { check("codex ready", "no", "ready") }
+func codexUsedUp(_ credits: String) -> Usage? {
+    let limits = json("{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":100,\"windowDurationMins\":10080},\"credits\":\(credits)}}")
+    guard case .ready(let usage)? = CodexParser.status(account: codexIn, limits: limits) else { return nil }
+    return usage
+}
+check("codex used up switches to credits", codexUsedUp(#"{"hasCredits":true,"unlimited":false,"balance":"1250.5"}"#)?.creditsInUse, Credits(amount: 1250.5))
+check("codex used up without credits stays used up", [#"{"hasCredits":false,"balance":"0"}"#, #"{"hasCredits":true,"balance":"0.4"}"#, "null"].map { codexUsedUp($0)?.credits }, [nil, nil, nil])
 check("codex signed out", CodexParser.status(account: json(#"{"account":null,"requiresOpenaiAuth":true}"#), limits: nil), .signedOut)
 check("codex free", CodexParser.status(account: json(#"{"account":{"type":"chatgpt","planType":"free"}}"#), limits: nil), .noSubscription(plan: "Free"))
 check("codex api key", CodexParser.status(account: json(#"{"account":{"type":"apiKey"}}"#), limits: nil), .noSubscription(plan: "API key"))
@@ -79,6 +91,9 @@ check("grok free", GrokParser.status(response: json("{\"result\":{\"config\":{\(
 check("grok signed out", GrokParser.status(response: json(#"{"error":{"code":-32000,"message":"Authentication required"}}"#)), .signedOut)
 check("grok paid", GrokParser.status(response: json("{\"result\":{\"config\":{\"creditUsagePercent\":40.5,\(period)},\"subscription_tier\":\"SuperGrok\"}}")),
       .ready(Usage(plan: "SuperGrok", windows: [UsageWindow(id: "grok", label: "Weekly", usedPercent: 40.5, resetsAt: iso.date(from: "2027-01-03T00:00:00Z"))])))
+if case .ready(let usage) = GrokParser.status(response: json("{\"result\":{\"config\":{\"creditUsagePercent\":100,\"prepaidBalance\":{\"val\":1240},\(period)},\"subscription_tier\":\"SuperGrok\"}}")) {
+    check("grok credits are in cents", usage.creditsInUse, Credits(amount: 12.4, currency: "USD"))
+} else { check("grok credits", "no", "ready") }
 check("grok paid without a number is not 100% left", GrokParser.status(response: json("{\"result\":{\"config\":{\(period)},\"subscription_tier\":\"SuperGrok\"}}")),
       .failed("Grok didn't report how much you've used."))
 
@@ -91,6 +106,10 @@ check("kimi paid", KimiParser.status(usage: kimiUsage, user: kimiPaid, cards: ki
       .ready(Usage(plan: "Allegretto", windows: [UsageWindow(id: "limit5h", label: "5-hour", usedPercent: 25, resetsAt: iso.date(from: "2026-12-31T09:00:00Z")),
                                                  UsageWindow(id: "limit7d", label: "Weekly", usedPercent: 50, resetsAt: iso.date(from: "2027-01-03T00:00:00Z"))],
                    bankedResets: 2, bankedResetExpiry: iso.date(from: "2027-01-05T00:00:00Z"))))
+let kimiExtra = json(#"{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":1}},"extraUsage":{"balanceCents":2500,"totalCents":5000,"currency":"CNY"}}}"#)
+if case .ready(let usage) = KimiParser.status(usage: kimiExtra, user: kimiPaid, cards: nil) {
+    check("kimi extra usage", usage.creditsInUse, Credits(amount: 25, currency: "CNY"))
+} else { check("kimi extra usage", "no", "ready") }
 check("kimi without account details still reads", { if case .ready = KimiParser.status(usage: kimiUsage, user: nil, cards: nil) { return true } else { return false } }(), true)
 check("kimi signed out", KimiParser.status(usage: json(#"{"kind":"error","status":401,"message":"No token"}"#), user: nil, cards: nil), .signedOut)
 check("kimi server trouble", KimiParser.status(usage: json(#"{"kind":"error","status":500,"message":"Busy"}"#), user: nil, cards: nil), .failed("Kimi: Busy"))
@@ -123,6 +142,11 @@ check("countdown days", countdown(to: now.addingTimeInterval(5 * 86400 + 6 * 360
 check("countdown hours", countdown(to: now.addingTimeInterval(3 * 3600 + 720), from: now), "3h 12m")
 check("countdown past", countdown(to: now.addingTimeInterval(-60), from: now), "now")
 check("percent rounds down", percentText(20.9), "20%")
+let us = Locale(identifier: "en_US")
+let balances = [Credits(amount: 12543.9), Credits(amount: 940.7), Credits(amount: 1_299_999), Credits(amount: 12.4, currency: "USD"), Credits(amount: 0.29, currency: "USD"), Credits()]
+check("credit balances", balances.map { $0.figure(locale: us) }, ["12,543", "940", "1.29M", "$12.40", "$0.29", nil])
+check("credit balances in the menu bar", balances.map { $0.shortText(locale: us) }, ["12.5K", "940 cr", "1.29M", "$12", "$0.29", "cr"])
+check("services that sell credits", ProviderID.allCases.filter { $0.creditsURL != nil }, [.claude, .codex, .grok, .kimi])
 check("the shell's PATH is searched too", CLI.searchPaths.contains("/usr/bin"), true)
 check("missing CLI", CLI.find("claude", in: ["/nonexistent"]), nil)
 check("output is read in full", try! CLI.run("/bin/sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' a"], timeout: 10).count, 300_000)
@@ -159,6 +183,12 @@ try? FileManager.default.removeItem(at: sandbox)
     let ordered = Store(states: [.claude: ProviderState(status: .ready(good)), .grok: ProviderState(status: .ready(good))], order: [.grok, .grok, .claude])
     check("the menu bar follows the order", menuBarReadings(ordered).map(\.id), [.grok, .claude])
     check("services missing from a saved order are added", ordered.order, [.grok, .claude, .codex, .kimi, .antigravity])
+    var spent = good
+    spent.windows[0].usedPercent = 100
+    spent.credits = Credits(amount: 5000)
+    let onCredits = menuBarReadings(Store(states: [.codex: ProviderState(status: .ready(spent))]))
+    check("the menu bar switches to credits", onCredits, [MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 5000))])
+    check("being on credits isn't a warning", menuBarImage(onCredits, showsNumbers: true).isTemplate, true)
     check("every logo loads", ProviderID.allCases.filter { $0.logo.representations.isEmpty }, [])
     check("warning colors survive in the menu bar", [60.0, 20].map { menuBarImage([MenuBarReading(id: .grok, left: $0)], showsNumbers: true).isTemplate }, [true, false])
     check("levels", [100, 25.5, 25, 10, 0.4].map { Level(left: $0).warning }, [nil, nil, "Running low", "Nearly out", "Used up"])
@@ -258,7 +288,7 @@ MainActor.assumeIsolated {
         let calm = Usage(plan: "Max 20x", windows: [UsageWindow(id: "b", label: "Weekly", usedPercent: 28, resetsAt: later),
                                                     UsageWindow(id: "f", label: "Weekly, Fable", usedPercent: 0, resetsAt: later, isPlanWide: false)])
         let codex = Usage(plan: "Pro Max", windows: [UsageWindow(id: "c", label: "Weekly", usedPercent: 82, resetsAt: later)],
-                          credits: 1250, bankedResets: 1, bankedResetExpiry: later)
+                          credits: Credits(amount: 1250), bankedResets: 1, bankedResetExpiry: later)
         let kimi = Usage(plan: "Allegretto", windows: [UsageWindow(id: "k", label: "Weekly", usedPercent: 50, resetsAt: later),
                                                        UsageWindow(id: "h", label: "5-hour", usedPercent: 12, resetsAt: soon)])
         let antigravity = Usage(plan: nil, windows: [UsageWindow(id: "g", label: "Weekly", usedPercent: 0, resetsAt: later)])
@@ -266,6 +296,16 @@ MainActor.assumeIsolated {
             let mode = dark ? "dark" : "light"
             picture([.claude: shown(.ready(calm)), .codex: shown(.ready(codex)), .kimi: shown(.ready(kimi)), .antigravity: shown(.ready(antigravity)), .grok: shown(.noSubscription(plan: "Free"))], "typical-\(mode)", folder, dark: dark)
             picture([.claude: shown(.signedOut), .codex: shown(.failed("Codex didn't respond.")), .kimi: shown(.notInstalled)], "missing-\(mode)", folder, dark: dark)
+        }
+        func usedUp(_ credits: Credits, _ label: String, resets: Int? = nil) -> ProviderState {
+            shown(.ready(Usage(plan: "Pro Max", windows: [UsageWindow(id: "u", label: label, usedPercent: 100, resetsAt: later)], credits: credits, bankedResets: resets)))
+        }
+        for dark in [false, true] {
+            picture([.claude: usedUp(Credits(), "Session"), .codex: usedUp(Credits(amount: 12_500), "Weekly", resets: 0), .grok: usedUp(Credits(amount: 12.4, currency: "USD"), "Weekly"),
+                     .kimi: shown(.ready(kimi))], "credits-\(dark ? "dark" : "light")", folder, dark: dark)
+            let strip = NSImageView(image: menuBarImage([MenuBarReading(id: .claude, left: 50), MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 12_500)),
+                                                         MenuBarReading(id: .grok, left: 18), MenuBarReading(id: .kimi, left: 0, credits: Credits(amount: 940))], showsNumbers: true))
+            picture(AnyView(HStack { MenuBarSample(view: strip) }.padding(8).background(dark ? Color(red: 0.12, green: 0.4, blue: 0.66) : Color(white: 0.93))), "menubar-credits-\(dark ? "dark" : "light")", folder, dark: dark)
         }
         let readings = [MenuBarReading(id: .claude, left: 72), MenuBarReading(id: .codex, left: 18), MenuBarReading(id: .grok, left: 6),
                         MenuBarReading(id: .kimi, left: 50), MenuBarReading(id: .antigravity, left: 100)]
