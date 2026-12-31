@@ -185,7 +185,7 @@ func openRouter(_ code: Int, _ body: String) -> ProviderStatus {
     StubServer.replies = ["openrouter.ai/api/v1/credits": (code, body)]
     return API.openRouter(key: "test-key")
 }
-func dollars(_ amount: Double) -> ProviderStatus { .ready(Usage(plan: nil, windows: [], credits: Credits(amount: amount, currency: "USD"))) }
+func dollars(_ amount: Double, full: Double? = nil) -> ProviderStatus { .ready(Usage(plan: nil, windows: [], credits: Credits(amount: amount, currency: "USD", full: full))) }
 check("openrouter balance", openRouter(200, #"{"data":{"total_credits":50,"total_usage":37.75}}"#), dollars(12.25))
 check("openrouter gets the key", StubServer.requests.last?.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
 check("openrouter overdrawn", openRouter(200, #"{"data":{"total_credits":10,"total_usage":10.4}}"#), dollars(0))
@@ -284,6 +284,36 @@ try? FileManager.default.removeItem(at: sandbox)
     check("levels", [100, 25.5, 25, 10, 0.4].map { Level(left: $0).warning }, [nil, nil, "Running low", "Nearly out", "Used up"])
 }
 
+/// Feeds a store a series of balances and reads back how much of the pile it says is left.
+@MainActor func creditChecks() {
+    let saved = UserDefaults.standard.object(forKey: Store.pilesKey)
+    defer { UserDefaults.standard.set(saved, forKey: Store.pilesKey) }
+    func usage(_ credits: Credits?) -> ProviderStatus { .ready(Usage(plan: "Pro", windows: [UsageWindow(id: "w", label: "Weekly", usedPercent: 100)], credits: credits)) }
+    func shares(_ balances: [Double?], _ store: Store) -> [Double?] {
+        balances.map { balance in
+            store.apply(usage(balance.map { Credits(amount: $0) }), to: .codex)
+            guard case .ready(let usage) = store.state(.codex).status else { return -1 }
+            return usage.credits?.share
+        }
+    }
+    check("coins go out as credits are spent", shares([1000, 750, 100], Store()), [1, 0.75, 0.1])
+    check("buying more fills them again", shares([1000, 200, 1200, 600], Store()), [1, 0.2, 1, 0.5])
+    check("a small refund doesn't", shares([1000, 500, 510], Store()), [1, 0.5, 0.51])
+    check("buying after running out does", shares([1000, 400, nil, 300], Store()), [1, 0.4, nil, 1])
+    _ = shares([1000, 800], Store())
+    check("the pile is remembered after a restart", shares([400], Store(piles: Store.savedPiles())), [0.4])
+    let store = Store(piles: [.openrouter: CreditPile(full: 50, last: 20, currency: "USD")])
+    store.apply(dollars(10), to: .openrouter)
+    check("each service has its own pile", store.state(.openrouter).status, dollars(10, full: 50))
+    store.apply(.ready(Usage(plan: nil, windows: [], credits: Credits(amount: 10, currency: "CNY"))), to: .openrouter)
+    check("another currency starts a new pile", store.state(.openrouter).status, .ready(Usage(plan: nil, windows: [], credits: Credits(amount: 10, currency: "CNY", full: 10))))
+    store.apply(usage(Credits()), to: .claude)
+    check("an unknown balance has no coins", store.state(.claude).status, usage(Credits()))
+    check("half a pile lights half the coins", Coins.lit(0.5), Array(repeating: 1, count: 10) + Array(repeating: 0, count: 10))
+    check("the last coin dims before it goes out", Coins.lit(0.125).prefix(4).map { $0 }, [1, 1, 0.5, 0])
+    check("one coin stays until they're gone", [0.001, 0].map { Coins.lit($0).filter { $0 > 0 }.count }, [1, 0])
+}
+
 /// macOS drops the first click in an inactive window, and a test's window is never active.
 final class ActiveWindow: NSWindow {
     override var isKeyWindow: Bool { true }
@@ -344,9 +374,10 @@ final class ClickableView<Content: View>: NSHostingView<Content> {
     field?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
     settle(1)
     check("the typed key is saved without stray spaces", try? KeyStore.read(.openrouter), "typed-key")
-    check("and the balance appears", store.state(.openrouter).status, dollars(12.25))
+    check("and the balance appears", store.state(.openrouter).status, dollars(12.25, full: 12.25))
     store.removeKey(.openrouter)
     check("removing the key clears the balance", [store.state(.openrouter).status, Fetcher.fetch(.openrouter)], [.signedOut, .signedOut])
+    check("and its pile", Store.savedPiles()[.openrouter], nil)
     window.orderOut(nil)
 }
 
@@ -382,6 +413,7 @@ struct MenuBarSample: NSViewRepresentable {
 MainActor.assumeIsolated {
     _ = NSApplication.shared
     storeChecks()
+    creditChecks()
     dragChecks()
     keyEntryChecks()
     let arguments = CommandLine.arguments.dropFirst()
@@ -417,7 +449,7 @@ MainActor.assumeIsolated {
             shown(.ready(Usage(plan: "Pro Max", windows: [UsageWindow(id: "u", label: label, usedPercent: 100, resetsAt: later)], credits: credits, bankedResets: resets)))
         }
         for dark in [false, true] {
-            picture([.claude: usedUp(Credits(), "Session"), .codex: usedUp(Credits(amount: 12_500), "Weekly", resets: 0), .grok: usedUp(Credits(amount: 12.4, currency: "USD"), "Weekly"),
+            picture([.claude: usedUp(Credits(), "Session"), .codex: usedUp(Credits(amount: 12_500, full: 20_000), "Weekly", resets: 0), .grok: usedUp(Credits(amount: 2.4, currency: "USD", full: 25), "Weekly"),
                      .nexus: shown(.ready(Usage(plan: nil, windows: nexusWindows(2.4, 48.87))))], "credits-\(dark ? "dark" : "light")", folder, dark: dark)
             let strip = NSImageView(image: menuBarImage([MenuBarReading(id: .claude, left: 50), MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 12_500)),
                                                          MenuBarReading(id: .grok, left: 18), MenuBarReading(id: .kimi, left: 0, credits: Credits(amount: 940))], showsNumbers: true))
@@ -427,7 +459,7 @@ MainActor.assumeIsolated {
             var nexusLimits = Usage(plan: nil, windows: nexusWindows(2.4, 48.87))
             nexusLimits.windows[0].resetsAt = soon
             nexusLimits.windows[1].resetsAt = later
-            for (name, status) in [("balance", dollars(12.25)), ("empty", dollars(0)), ("nokey", .signedOut), ("nocredits", .noSubscription(plan: nil)),
+            for (name, status) in [("balance", dollars(12.25, full: 20)), ("empty", dollars(0)), ("nokey", .signedOut), ("nocredits", .noSubscription(plan: nil)),
                                    ("badkey", .failed("This key can't see your balance. Use a read-only management key."))] {
                 picture([.nexus: shown(.ready(nexusLimits)), .openrouter: shown(status)], "openrouter-\(name)-\(dark ? "dark" : "light")", folder, dark: dark)
             }

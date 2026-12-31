@@ -86,6 +86,17 @@ struct Credits: Equatable {
     var amount: Double?
     /// nil when the service counts credits rather than money.
     var currency: String? = nil
+    /// The most there's been since the last purchase. Services don't report it, so the store fills it in.
+    var full: Double? = nil
+
+    static let coinCount = 20
+
+    /// How much of the pile is left, from 0 to 1. nil when the balance is unknown.
+    var share: Double? {
+        guard let amount else { return nil }
+        guard let full, full > 0 else { return isEmpty ? 0 : 1 }
+        return isEmpty ? 0 : min(1, amount / full)
+    }
 
     var unit: String { currency == nil ? "credits" : "in credits" }
 
@@ -110,6 +121,25 @@ struct Credits: Equatable {
 
     private func compact(_ amount: Double, _ locale: Locale) -> String {
         amount.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).rounded(rule: .down).locale(locale))
+    }
+}
+
+/// Remembers what a full pile of credits was, because services report only what's left.
+struct CreditPile: Codable, Equatable {
+    /// The highest balance since the last purchase.
+    var full: Double
+    var last: Double
+    var currency: String? = nil
+
+    /// The pile after a new reading. A service that reports no credits has none left.
+    static func updated(_ pile: CreditPile?, with credits: Credits?) -> CreditPile? {
+        guard let pile, credits == nil || credits?.currency == pile.currency else {
+            return credits?.amount.map { CreditPile(full: $0, last: $0, currency: credits?.currency) }
+        }
+        guard let amount = credits.map(\.amount) ?? 0 else { return pile }
+        // A rise smaller than one coin is a refund or rounding, not a purchase.
+        let bought = amount > pile.last && amount - pile.last >= pile.full / Double(Credits.coinCount)
+        return CreditPile(full: bought ? amount : max(pile.full, amount), last: amount, currency: pile.currency)
     }
 }
 

@@ -12,7 +12,7 @@ A sight glass is the small window on the side of a tank that shows how full it i
 - **What's left:** the limit that will stop you first gets the big number. Other limits sit below it.
 - **When it resets:** a countdown and the exact time, plus any early resets Codex or Kimi says you can use.
 - **Warnings:** amber at 25% left, red at 10%.
-- **Credits:** when your plan runs out and you have credits, the panel and menu bar switch to your credit balance, then back when the plan resets. A link opens the service's page for buying more.
+- **Credits:** when your plan runs out and you have credits, the panel and menu bar switch to your credit balance, then back when the plan resets. A row of coins goes out as you spend them. Services report only what's left, so a full row is the most you've had since you last bought some, starting from when Sightglass first sees your balance. A link opens the service's page for buying more.
 - **Signed out or no subscription:** each service says so and gives you a sign-in button.
 - **Your services, your order:** choose **Customize Services** in the gear menu to drag them into order or turn some off. The menu bar follows the same order.
 

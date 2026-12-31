@@ -30,6 +30,9 @@ enum Level {
 }
 
 extension NSColor {
+    /// For credits, so they never look like a plan's limits.
+    static let credits = adaptive(light: 0x5468D4, dark: 0x8EA2FF)
+
     static func adaptive(light: UInt32, dark: UInt32) -> NSColor {
         func rgb(_ hex: UInt32) -> NSColor {
             NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
@@ -325,8 +328,8 @@ struct KeyEntry: View {
 // MARK: - Usage
 
 /// The tightest limit gets the big number and the gauge. The rest follow as slim rows.
-/// Once the plan runs out and credits take over, the credits get the big number. They have no
-/// "full" to measure against, so there's no gauge. Services with no plan only ever have credits.
+/// Once the plan runs out and credits take over, the credits get the big number, and coins replace
+/// the gauge. Services with no plan only ever have credits.
 struct UsageView: View {
     let id: ProviderID
     let usage: Usage
@@ -367,7 +370,11 @@ struct UsageView: View {
                             bigNumber("\(Int(main.leftPercent.rounded(.down)))", "% left", size: 32, spacing: 1)
                         }
                     }
-                    if let main, credits == nil { LevelGauge(left: main.leftPercent, color: level.color, animates: animates) }
+                    if let credits {
+                        if let share = credits.share { Coins(share: share, color: credits.isEmpty ? level.color : Color(nsColor: .credits), animates: animates) }
+                    } else if let main {
+                        LevelGauge(left: main.leftPercent, color: level.color, animates: animates)
+                    }
                     if let main {
                         HStack {
                             if let date = main.resetsAt {
@@ -516,6 +523,35 @@ struct LevelGauge: View {
     }
 }
 
+/// A row of coins that go out as credits are spent. The last one lit dims before it goes.
+struct Coins: View {
+    let share: Double
+    let color: Color
+    let animates: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var filled = false
+
+    /// How lit each coin is, from 0 to 1. The first stays lit until the credits are gone.
+    static func lit(_ share: Double) -> [Double] {
+        (0..<Credits.coinCount).map { $0 == 0 && share > 0 ? 1 : min(1, max(0, share * Double(Credits.coinCount) - Double($0))) }
+    }
+
+    var body: some View {
+        let moves = animates && !reduceMotion, lit = Self.lit(filled || !moves ? share : 0)
+        HStack(spacing: 0) {
+            ForEach(lit.indices, id: \.self) { index in
+                if index > 0 { Spacer(minLength: 0) }
+                Circle().fill(color).opacity(0.2 + 0.8 * lit[index]).frame(width: 10, height: 10)
+                    .animation(moves ? .easeOut(duration: 0.25).delay(0.025 * Double(index)) : nil, value: lit[index])
+            }
+        }
+        .frame(height: 18)
+        .onAppear { filled = true }
+        .onDisappear { filled = false }
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Settings
 
 struct SettingsMenu: View {
@@ -615,7 +651,7 @@ private func menuBarColor(_ reading: MenuBarReading) -> NSColor {
     reading.level == .fine ? .labelColor : reading.level.nsColor
 }
 
-/// Each service's logo over a small level bar, with the number beside it if wanted. On credits, dots replace the bar.
+/// Each service's logo over a small level bar, with the number beside it if wanted. On credits, coins replace the bar.
 func menuBarImage(_ readings: [MenuBarReading], showsNumbers: Bool) -> NSImage {
     let markWidth = 14.0, numberGap = 3.0, serviceGap = 8.0
     func number(_ r: MenuBarReading) -> NSAttributedString {
@@ -640,7 +676,7 @@ func menuBarImage(_ readings: [MenuBarReading], showsNumbers: Bool) -> NSImage {
 
             let track = NSRect(x: x, y: 0.5, width: markWidth, height: 2.5)
             if reading.credits != nil {
-                color.setFill()
+                color.setFill() // not the credits color, which can vanish into a menu bar tinted by the wallpaper
                 for dot in 0..<3 { NSBezierPath(ovalIn: NSRect(x: x + Double(dot) * 5.75, y: track.minY, width: 2.5, height: 2.5)).fill() }
             } else {
                 color.withAlphaComponent(0.35).setFill()

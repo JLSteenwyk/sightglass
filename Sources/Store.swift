@@ -17,11 +17,13 @@ final class Store: ObservableObject {
     @Published private(set) var hidden: Set<ProviderID>
     /// Every service, in the user's order, including hidden ones so they keep their place.
     @Published private(set) var order: [ProviderID]
+    private var piles: [ProviderID: CreditPile]
     private var signInTasks: [ProviderID: Task<Void, Never>] = [:]
 
     init(states: [ProviderID: ProviderState] = [:], hidden: Set<ProviderID> = [],
-         order: [ProviderID] = ProviderID.allCases) {
+         order: [ProviderID] = ProviderID.allCases, piles: [ProviderID: CreditPile] = [:]) {
         self.hidden = hidden
+        self.piles = piles
         self.order = Self.completed(order)
         self.states = Dictionary(uniqueKeysWithValues: ProviderID.allCases.map { ($0, states[$0] ?? ProviderState()) })
     }
@@ -34,6 +36,7 @@ final class Store: ObservableObject {
 
     static let hiddenKey = "hiddenServices"
     static let orderKey = "serviceOrder"
+    static let pilesKey = "creditPiles"
 
     static func savedOrder() -> [ProviderID] {
         (UserDefaults.standard.stringArray(forKey: orderKey) ?? []).compactMap(ProviderID.init)
@@ -84,9 +87,32 @@ final class Store: ObservableObject {
             states[id]!.refreshProblem = reason
             return
         }
-        states[id]!.status = result
+        states[id]!.status = measured(result, for: id)
         states[id]!.updatedAt = Date()
         states[id]!.refreshProblem = nil
+    }
+
+    // MARK: Credits
+
+    /// Adds what a full pile of credits was, so the panel can show how much of it is left.
+    private func measured(_ status: ProviderStatus, for id: ProviderID) -> ProviderStatus {
+        guard case .ready(var usage) = status else { return status }
+        setPile(CreditPile.updated(piles[id], with: usage.credits), for: id)
+        usage.credits?.full = piles[id]?.full
+        return .ready(usage)
+    }
+
+    /// nil forgets it, for when the account may have changed.
+    private func setPile(_ pile: CreditPile?, for id: ProviderID) {
+        guard piles[id] != pile else { return }
+        piles[id] = pile
+        let saved = Dictionary(uniqueKeysWithValues: piles.map { ($0.key.rawValue, $0.value) })
+        UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: Self.pilesKey)
+    }
+
+    static func savedPiles() -> [ProviderID: CreditPile] {
+        let saved = UserDefaults.standard.data(forKey: pilesKey).flatMap { try? JSONDecoder().decode([String: CreditPile].self, from: $0) } ?? [:]
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { name, pile in ProviderID(rawValue: name).map { ($0, pile) } })
     }
 
     // MARK: Keys
@@ -97,12 +123,14 @@ final class Store: ObservableObject {
             return
         }
         states[id]!.status = .loading // the previous key's balance must not outlive it
+        setPile(nil, for: id)
         refresh(id)
     }
 
     func removeKey(_ id: ProviderID) {
         guard (try? KeyStore.remove(id)) != nil else { return }
         states[id] = ProviderState(status: .signedOut)
+        setPile(nil, for: id)
     }
 
     func setNexusResets(_ isOn: Bool) {
@@ -144,6 +172,7 @@ final class Store: ObservableObject {
             states[id]!.isSigningIn = false
             // The previous account's numbers must not outlive it if the next read fails.
             states[id]!.status = .loading
+            setPile(nil, for: id)
             refresh(id)
         }
     }
