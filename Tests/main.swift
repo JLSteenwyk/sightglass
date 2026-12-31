@@ -156,9 +156,55 @@ try? FileManager.default.removeItem(at: sandbox)
     store.apply(.ready(good), to: .grok)
     check("menu bar shows only providers with a reading", menuBarReadings(store), [MenuBarReading(id: .grok, left: 60)])
     check("a hidden service leaves the menu bar", menuBarReadings(Store(states: [.grok: ProviderState(status: .ready(good))], hidden: [.grok])), [])
+    let ordered = Store(states: [.claude: ProviderState(status: .ready(good)), .grok: ProviderState(status: .ready(good))], order: [.grok, .grok, .claude])
+    check("the menu bar follows the order", menuBarReadings(ordered).map(\.id), [.grok, .claude])
+    check("services missing from a saved order are added", ordered.order, [.grok, .claude, .codex, .kimi, .antigravity])
     check("every logo loads", ProviderID.allCases.filter { $0.logo.representations.isEmpty }, [])
     check("warning colors survive in the menu bar", [60.0, 20].map { menuBarImage([MenuBarReading(id: .grok, left: $0)], showsNumbers: true).isTemplate }, [true, false])
     check("levels", [100, 25.5, 25, 10, 0.4].map { Level(left: $0).warning }, [nil, nil, "Running low", "Nearly out", "Used up"])
+}
+
+/// macOS drops the first click in an inactive window, and a test's window is never active.
+final class ActiveWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var canBecomeKey: Bool { true }
+}
+final class ClickableView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Drags a row with real mouse events, sent straight to an offscreen copy of the panel.
+@MainActor func dragChecks() {
+    let saved = UserDefaults.standard.object(forKey: Store.orderKey)
+    defer { UserDefaults.standard.set(saved, forKey: Store.orderKey) }
+    let store = Store(hidden: [.grok])
+    let view = ClickableView(rootView: PanelView(store: store, animates: false, isCustomizing: true))
+    let window = ActiveWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: 0), size: view.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = view
+    window.orderFrontRegardless()
+    func settle(_ seconds: Double = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    settle(0.3)
+    func drag(row: Int, by rows: Double) {
+        let height = CustomizeView.rowHeight, start = view.bounds.height - 8 - height * (Double(row) + 0.5)
+        func send(_ type: NSEvent.EventType, _ y: Double) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 200, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            settle()
+        }
+        send(.leftMouseDown, start)
+        for step in 1...8 { send(.leftMouseDragged, start - rows * height * Double(step) / 8) }
+        send(.leftMouseUp, start - rows * height)
+        settle(0.3)
+    }
+    drag(row: 0, by: 2)
+    check("drag down two places", store.order, [.codex, .grok, .claude, .kimi, .antigravity])
+    drag(row: 4, by: -9)
+    check("drag past the top stops at the top", store.order, [.antigravity, .codex, .grok, .claude, .kimi])
+    drag(row: 1, by: 0.3)
+    check("a small nudge changes nothing", store.order, [.antigravity, .codex, .grok, .claude, .kimi])
+    check("hidden services stay hidden", store.shown, [.antigravity, .codex, .claude, .kimi])
+    check("the order is saved", Store.savedOrder(), store.order)
+    window.orderOut(nil)
 }
 
 struct MenuBarSample: NSViewRepresentable {
@@ -193,6 +239,7 @@ struct MenuBarSample: NSViewRepresentable {
 MainActor.assumeIsolated {
     _ = NSApplication.shared
     storeChecks()
+    dragChecks()
     let arguments = CommandLine.arguments.dropFirst()
     if arguments.contains("live") {
         let lock = NSLock()
@@ -225,6 +272,10 @@ MainActor.assumeIsolated {
         for dark in [false, true] {
             let strip = NSImageView(image: menuBarImage(readings, showsNumbers: true))
             picture(AnyView(HStack(spacing: 20) { MenuBarSample(view: strip) }.padding(8).background(dark ? Color(red: 0.12, green: 0.4, blue: 0.66) : Color(white: 0.93))), "menubar-\(dark ? "dark" : "light")", folder, dark: dark)
+        }
+        for dark in [false, true] {
+            picture(AnyView(PanelView(store: Store(hidden: [.grok], order: [.codex, .claude]), animates: false, isCustomizing: true)
+                .background(Color(nsColor: .windowBackgroundColor))), "customize-\(dark ? "dark" : "light")", folder, dark: dark)
         }
         picture([.claude: shown(.ready(claude), problem: "Claude didn't respond."), .codex: shown(.signedOut, signingIn: true), .grok: ProviderState()], "recovering-dark", folder, dark: true)
     }

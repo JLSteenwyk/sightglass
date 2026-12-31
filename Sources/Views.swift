@@ -74,27 +74,36 @@ struct PanelView: View {
     @ObservedObject var store: Store
     /// Off when drawing test pictures, which can't wait for an animation.
     var animates = true
+    @State var isCustomizing = false
 
     var body: some View {
         // Keeps the countdowns moving while the panel is open.
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 22) {
-                    if store.shown.isEmpty {
-                        Text("No services are turned on. Choose some from the gear menu.")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                if isCustomizing {
+                    CustomizeView(store: store)
+                } else {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if store.shown.isEmpty {
+                            HStack {
+                                Text("No services are turned on.").font(.system(size: 12)).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Choose…") { isCustomizing = true }.controlSize(.small)
+                            }
+                        }
+                        ForEach(store.shown) { id in
+                            ProviderView(id: id, state: store.state(id), store: store, now: context.date, animates: animates)
+                        }
                     }
-                    ForEach(store.shown) { id in
-                        ProviderView(id: id, state: store.state(id), store: store, now: context.date, animates: animates)
-                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 18)
+                    .padding(.bottom, 16)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 18)
-                .padding(.bottom, 16)
                 Divider()
-                PanelFooter(store: store)
+                PanelFooter(store: store, isCustomizing: $isCustomizing)
             }
         }
+        .onDisappear { isCustomizing = false }
         .frame(width: 320)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -102,26 +111,91 @@ struct PanelView: View {
 
 struct PanelFooter: View {
     @ObservedObject var store: Store
+    @Binding var isCustomizing: Bool
 
     var body: some View {
         HStack(spacing: 14) {
             Text(caption).font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
             Spacer()
-            Button { store.refreshAll() } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless)
-                .disabled(store.isRefreshing)
-                .help("Refresh now")
-                .accessibilityLabel("Refresh now")
-            SettingsMenu(store: store)
+            if isCustomizing {
+                Button("Done") { isCustomizing = false }.controlSize(.small).keyboardShortcut(.defaultAction)
+            } else {
+                Button { store.refreshAll() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .disabled(store.isRefreshing)
+                    .help("Refresh now")
+                    .accessibilityLabel("Refresh now")
+                SettingsMenu(isCustomizing: $isCustomizing)
+            }
         }
         .padding(.horizontal, 18)
         .frame(height: 38)
     }
 
     private var caption: String {
+        if isCustomizing { return "Drag to change the order" }
         if store.isRefreshing { return "Updating…" }
         guard let last = store.shown.compactMap({ store.state($0).updatedAt }).max() else { return "" }
         return "Updated at \(last.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
+/// Every service, on or off. Drag a row to move it; the panel and the menu bar use the same order.
+struct CustomizeView: View {
+    @ObservedObject var store: Store
+    @State private var dragged: ProviderID?
+    @State private var startIndex = 0
+    @State private var distance = 0.0
+    static let rowHeight = 38.0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(store.order) { id in
+                row(id)
+                    .offset(y: dragged == id ? distance - Double(index(id) - startIndex) * Self.rowHeight : 0)
+                    .zIndex(dragged == id ? 1 : 0)
+            }
+        }
+        .padding(8)
+        .coordinateSpace(name: "services")
+    }
+
+    private func index(_ id: ProviderID) -> Int { store.order.firstIndex(of: id) ?? 0 }
+
+    private func row(_ id: ProviderID) -> some View {
+        let isShown = !store.hidden.contains(id)
+        return HStack(spacing: 10) {
+            Toggle("Show \(id.name)", isOn: Binding(get: { isShown }, set: { store.setShown(id, $0) }))
+                .toggleStyle(.checkbox).labelsHidden()
+            ProviderName(id: id).opacity(isShown ? 1 : 0.45)
+            Spacer()
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Self.rowHeight)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(dragged == id ? 0.1 : 0)))
+        .contentShape(Rectangle())
+        .gesture(drag(id))
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Move \(id.name) up") { store.move(id, to: index(id) - 1) }
+        .accessibilityAction(named: "Move \(id.name) down") { store.move(id, to: index(id) + 1) }
+    }
+
+    private func drag(_ id: ProviderID) -> some Gesture {
+        // Measured against the list, because the row itself moves while it's dragged.
+        DragGesture(minimumDistance: 3, coordinateSpace: .named("services"))
+            .onChanged { value in
+                if dragged != id {
+                    dragged = id
+                    startIndex = index(id)
+                }
+                // Stops at the ends of the list.
+                let top = -Double(startIndex) * Self.rowHeight, bottom = Double(store.order.count - 1 - startIndex) * Self.rowHeight
+                distance = min(max(value.translation.height, top), bottom)
+                let target = startIndex + Int((distance / Self.rowHeight).rounded())
+                if target != index(id) { withAnimation(.snappy(duration: 0.18)) { store.move(id, to: target) } }
+            }
+            .onEnded { _ in withAnimation(.snappy(duration: 0.18)) { dragged = nil; distance = 0 } }
     }
 }
 
@@ -365,17 +439,13 @@ struct LevelGauge: View {
 // MARK: - Settings
 
 struct SettingsMenu: View {
-    @ObservedObject var store: Store
+    @Binding var isCustomizing: Bool
     @AppStorage("showPercentages") private var showPercentages = true
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         Menu {
-            Menu("Services") {
-                ForEach(ProviderID.allCases) { id in
-                    Toggle(id.name, isOn: Binding(get: { !store.hidden.contains(id) }, set: { store.setShown(id, $0) }))
-                }
-            }
+            Button("Customize Services…") { isCustomizing = true }
             Divider()
             Toggle("Show Percentages in Menu Bar", isOn: $showPercentages)
             Toggle("Open at Login", isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))

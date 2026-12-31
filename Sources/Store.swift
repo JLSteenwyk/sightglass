@@ -15,20 +15,42 @@ final class Store: ObservableObject {
     @Published private(set) var states: [ProviderID: ProviderState]
     /// Services the user turned off. They aren't checked at all.
     @Published private(set) var hidden: Set<ProviderID>
+    /// Every service, in the user's order, including hidden ones so they keep their place.
+    @Published private(set) var order: [ProviderID]
     private var signInTasks: [ProviderID: Task<Void, Never>] = [:]
 
-    init(states: [ProviderID: ProviderState] = [:], hidden: Set<ProviderID> = []) {
+    init(states: [ProviderID: ProviderState] = [:], hidden: Set<ProviderID> = [],
+         order: [ProviderID] = ProviderID.allCases) {
         self.hidden = hidden
+        self.order = Self.completed(order)
         self.states = Dictionary(uniqueKeysWithValues: ProviderID.allCases.map { ($0, states[$0] ?? ProviderState()) })
     }
 
     func state(_ id: ProviderID) -> ProviderState { states[id]! }
 
-    var shown: [ProviderID] { ProviderID.allCases.filter { !hidden.contains($0) } }
+    var shown: [ProviderID] { order.filter { !hidden.contains($0) } }
 
     var isRefreshing: Bool { shown.contains { state($0).isRefreshing } }
 
     static let hiddenKey = "hiddenServices"
+    static let orderKey = "serviceOrder"
+
+    static func savedOrder() -> [ProviderID] {
+        (UserDefaults.standard.stringArray(forKey: orderKey) ?? []).compactMap(ProviderID.init)
+    }
+
+    /// Drops repeats and adds services the saved order doesn't know, such as ones new in an update.
+    static func completed(_ order: [ProviderID]) -> [ProviderID] {
+        (order + ProviderID.allCases).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    func move(_ id: ProviderID, to index: Int) {
+        guard let from = order.firstIndex(of: id) else { return }
+        let to = min(max(index, 0), order.count - 1)
+        guard from != to else { return }
+        order.insert(order.remove(at: from), at: to)
+        UserDefaults.standard.set(order.map(\.rawValue), forKey: Self.orderKey)
+    }
 
     static func savedHidden() -> Set<ProviderID> {
         Set((UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []).compactMap(ProviderID.init))

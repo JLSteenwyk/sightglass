@@ -13,7 +13,7 @@ A sight glass is the small window on the side of a tank that shows how full it i
 - **When it resets:** a countdown and the exact time, plus any early resets Codex or Kimi says you can use.
 - **Warnings:** amber at 25% left, red at 10%.
 - **Signed out or no subscription:** each service says so and gives you a sign-in button.
-- **Only what you use:** turn services off under **Services** in the gear menu.
+- **Your services, your order:** choose **Customize Services** in the gear menu to drag them into order or turn some off. The menu bar follows the same order.
 
 ## Install
 
@@ -65,3 +65,7 @@ To add a service, add a case to `ProviderID`, a parser in `Core.swift`, a fetch 
 ## Credits
 
 The service logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT). They are trademarks of their owners and are used only to identify each service. Sightglass is an independent project, not affiliated with Anthropic, OpenAI, xAI, Moonshot AI or Google.
+
+## License
+
+[MIT](LICENSE)

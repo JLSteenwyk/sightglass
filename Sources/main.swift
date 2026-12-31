@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let store = Store(hidden: Store.savedHidden())
+    private let store = Store(hidden: Store.savedHidden(), order: Store.savedOrder())
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var subscriptions: Set<AnyCancellable> = []
