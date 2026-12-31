@@ -6,7 +6,7 @@ let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? Strin
 // Models and parsers. Nothing here touches the network, the disk or the UI, so Tests/ can cover it.
 
 enum ProviderID: String, CaseIterable, Identifiable {
-    case claude, codex, grok, kimi, antigravity
+    case claude, codex, grok, kimi, antigravity, nexus
     var id: String { rawValue }
 
     var name: String {
@@ -16,6 +16,7 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .grok: return "Grok"
         case .kimi: return "Kimi"
         case .antigravity: return "Antigravity"
+        case .nexus: return "Nexus"
         }
     }
 
@@ -30,6 +31,7 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .grok: return URL(string: "https://grok.com/plans")!
         case .kimi: return URL(string: "https://www.kimi.com/code")!
         case .antigravity: return URL(string: "https://antigravity.google/pricing")!
+        case .nexus: return URL(string: "https://nexus.fireworks.ai/plans")!
         }
     }
 
@@ -41,6 +43,7 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .grok: return URL(string: "https://grok.com/?_s=usage")
         case .kimi: return URL(string: "https://www.kimi.com/membership/subscription?tab=quota")
         case .antigravity: return nil
+        case .nexus: return URL(string: "https://nexus.fireworks.ai/settings/billing")
         }
     }
 
@@ -51,6 +54,7 @@ enum ProviderID: String, CaseIterable, Identifiable {
         case .grok: return URL(string: "https://docs.x.ai/build/overview")!
         case .kimi: return URL(string: "https://github.com/MoonshotAI/kimi-code")!
         case .antigravity: return URL(string: "https://antigravity.google/docs/cli")!
+        case .nexus: return URL(string: "https://docs.fireworks.ai/nexus/cli")!
         }
     }
 }
@@ -384,6 +388,28 @@ enum AntigravityParser {
         }
         guard !windows.isEmpty else { return .failed("Antigravity didn't report any limits.") }
         return .ready(Usage(plan: nil, windows: windows))
+    }
+}
+
+// MARK: - Nexus
+
+enum NexusParser {
+    /// `report`: output of `nexus status --json`. `usage`: the percentages that command saves, nil if it saved none.
+    static func status(report: JSONObject, usage: JSONObject?, now: Date = Date()) -> ProviderStatus {
+        guard let auth = report["auth"] as? JSONObject else { return .failed("Nexus's status was unreadable.") }
+        guard let signedIn = auth["signedIn"] as? Bool else { return .failed("Nexus couldn't reach Fireworks.") }
+        guard signedIn else { return .signedOut }
+        // After a failed read, an old file is still there. Its numbers mustn't pass for new ones.
+        guard let usage, let saved = number(usage["fetchedAt"]), abs(now.timeIntervalSince1970 - saved / 1000) < 120 else {
+            return .failed("Nexus didn't report your usage.")
+        }
+        if usage["status"] as? String == "none" { return .noSubscription(plan: nil) }
+        let windows = [("sessionUsedPercent", "5-hour"), ("monthlyUsedPercent", "Monthly")].compactMap { key, label in
+            number(usage[key]).map { UsageWindow(id: key, label: label, usedPercent: $0, resetsAt: nil) }
+        }
+        guard !windows.isEmpty else { return .failed("Nexus doesn't report limits for this plan.") }
+        let standing = (report["creditStanding"] as? JSONObject)?["status"] as? String
+        return .ready(Usage(plan: nil, windows: windows, credits: standing == "available" ? Credits() : nil))
     }
 }
 

@@ -331,6 +331,8 @@ struct UsageView: View {
                             Text(resetMoment(date)).foregroundStyle(.secondary)
                         } else if let text = main.resetText {
                             Text("Resets \(text)")
+                        } else if id == .nexus {
+                            Text("Nexus's tool doesn't report reset times").foregroundStyle(.secondary)
                         }
                     }
                     .font(.system(size: 11)).monospacedDigit()

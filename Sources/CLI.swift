@@ -176,6 +176,7 @@ enum Fetcher {
             case .kimi: return try kimi(path)
             case .antigravity:
                 return AntigravityParser.status(output: try CLI.run(path, ["usage", "--json"], timeout: 45, includingErrors: true))
+            case .nexus: return try nexus(path)
             }
         } catch CLIError.timedOut, CLIError.closed {
             return .failed("\(id.name) didn't respond.")
@@ -242,6 +243,20 @@ enum Fetcher {
         guard let usage = get("usage") else { return .failed("Kimi's usage was unreadable.") }
         let signedIn = usage["kind"] as? String != "error"
         return KimiParser.status(usage: usage, user: signedIn ? get("userinfo") : nil, cards: signedIn ? get("quota-reset-cards") : nil)
+    }
+
+    /// `nexus status` checks the plan, then saves the percentages, without keys or personal details, for
+    /// Nexus's own status line. It doesn't print them, so they're read from there. One file per key: the newest is this one's.
+    private static func nexus(_ path: String) throws -> ProviderStatus {
+        guard let report = parseJSONObject(try CLI.run(path, ["status", "--json"], timeout: 30)) else {
+            return .failed("Nexus's status was unreadable.")
+        }
+        let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".nexus/statusline-refresh")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let saved = files.filter { $0.lastPathComponent.wholeMatch(of: #/credit-standing-(cache|[0-9a-f]{16})\.json/#) != nil }
+            .compactMap { try? String(contentsOf: $0, encoding: .utf8) }.compactMap(parseJSONObject)
+        let newest = saved.max { ($0["fetchedAt"] as? Double ?? 0) < ($1["fetchedAt"] as? Double ?? 0) }
+        return NexusParser.status(report: report, usage: newest)
     }
 
     private static let localOnly: URLSession = {

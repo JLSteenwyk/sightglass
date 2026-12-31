@@ -1,6 +1,6 @@
 # Sightglass
 
-See how much Claude, Codex, Grok, Kimi and Antigravity usage you have left, from your Mac's menu bar.
+See how much Claude, Codex, Grok, Kimi, Antigravity and Nexus usage you have left, from your Mac's menu bar.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/panel-dark.png">
@@ -28,7 +28,7 @@ cd sightglass
 
 This builds the app, puts it in `/Applications` and opens it. To start it automatically, choose **Open at Login** from the gear menu.
 
-Sightglass reads each service through its own command-line tool, so install the ones you use: [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli), [Grok](https://docs.x.ai/build/overview), [Kimi Code](https://github.com/MoonshotAI/kimi-code) or [Antigravity](https://antigravity.google/docs/cli).
+Sightglass reads each service through its own command-line tool, so install the ones you use: [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli), [Grok](https://docs.x.ai/build/overview), [Kimi Code](https://github.com/MoonshotAI/kimi-code), [Antigravity](https://antigravity.google/docs/cli) or [Fireworks Nexus](https://docs.fireworks.ai/nexus/cli).
 
 ## How it works
 
@@ -41,6 +41,7 @@ Every five minutes, Sightglass asks each tool for your current limits:
 | Grok | `_x.ai/billing` from `grok agent stdio` |
 | Kimi | the local server started by `kimi web --json`, which runs for about a second per check |
 | Antigravity | `agy usage --json` |
+| Nexus | `nexus status --json`, plus the percentages it saves in `~/.nexus/statusline-refresh` |
 
 These checks don't send a prompt to a model. Sightglass doesn't read your passwords, sign-in tokens or browser cookies, and it has no server or analytics of its own. Signing in runs the tool's own login command in Terminal.
 
@@ -48,8 +49,9 @@ These checks don't send a prompt to a model. Sightglass doesn't read your passwo
 
 - The services report percentages, not token counts, so that's what you see.
 - These sources aren't all stable, documented interfaces. An update to one of the tools can break its reading until Sightglass is updated.
-- Claude says when it's using credits but not how many are left, so you'll see "On credits" with no balance. Antigravity's credits aren't covered.
-- Paid Grok and Kimi plans haven't been tested yet. If you have one and the number looks wrong, please open an issue.
+- Nexus's tool doesn't report when limits reset, so Sightglass can't show it.
+- Claude and Nexus say when they're using credits but not how many are left, so you'll see "On credits" with no balance. Antigravity's credits aren't covered.
+- Paid Grok, Kimi and Nexus plans haven't been tested yet. If you have one and the number looks wrong, please open an issue.
 
 ## Development
 
@@ -66,7 +68,7 @@ To add a service, add a case to `ProviderID`, a parser in `Core.swift`, a fetch 
 
 ## Credits
 
-The service logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT). They are trademarks of their owners and are used only to identify each service. Sightglass is an independent project, not affiliated with Anthropic, OpenAI, xAI, Moonshot AI or Google.
+The service logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT). They are trademarks of their owners and are used only to identify each service. Sightglass is an independent project, not affiliated with Anthropic, OpenAI, xAI, Moonshot AI, Google or Fireworks AI.
 
 ## License
 

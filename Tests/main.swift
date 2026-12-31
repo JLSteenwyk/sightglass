@@ -136,6 +136,27 @@ check("antigravity signed out", AntigravityParser.status(output: "Error: Please 
 check("antigravity unreadable", AntigravityParser.status(output: "boom"), .failed("Antigravity's usage was unreadable."))
 check("antigravity no limits", AntigravityParser.status(output: agy("")), .failed("Antigravity didn't report any limits."))
 
+// MARK: Nexus
+
+func nexus(_ auth: String, _ usage: String?, credit: String = "null", age: Double = 5) -> ProviderStatus {
+    let saved = usage.map { json("{\"fetchedAt\":\(Int((now.timeIntervalSince1970 - age) * 1000)),\($0)}") }
+    return NexusParser.status(report: json("{\"auth\":{\"signedIn\":\(auth)},\"creditStanding\":\(credit)}"), usage: saved, now: now)
+}
+let nexusUsage = #""status":"ok","monthlyUsedPercent":48.87,"sessionUsedPercent":2.4"#
+let nexusOut = #""status":"ok","monthlyUsedPercent":100,"sessionUsedPercent":3"#
+func nexusWindows(_ session: Double?, _ monthly: Double) -> [UsageWindow] {
+    [session.map { UsageWindow(id: "sessionUsedPercent", label: "5-hour", usedPercent: $0) }, UsageWindow(id: "monthlyUsedPercent", label: "Monthly", usedPercent: monthly)].compactMap { $0 }
+}
+check("nexus limits", nexus("true", nexusUsage), .ready(Usage(plan: nil, windows: nexusWindows(2.4, 48.87))))
+check("nexus with no session open", nexus("true", #""status":"ok","monthlyUsedPercent":30,"sessionUsedPercent":null"#), .ready(Usage(plan: nil, windows: nexusWindows(nil, 30))))
+check("nexus on credits", nexus("true", nexusOut, credit: #"{"status":"available","limit":"monthly"}"#), .ready(Usage(plan: nil, windows: nexusWindows(3, 100), credits: Credits())))
+check("nexus out of credits too", nexus("true", nexusOut, credit: #"{"status":"depleted","limit":"monthly"}"#), .ready(Usage(plan: nil, windows: nexusWindows(3, 100))))
+check("nexus signed out", nexus("false", nexusUsage), .signedOut)
+check("nexus without a plan", nexus("true", #""status":"none""#), .noSubscription(plan: nil))
+check("nexus offline", nexus("null", nil), .failed("Nexus couldn't reach Fireworks."))
+check("nexus never passes off old numbers as new", [nexus("true", nexusUsage, age: 600), nexus("true", nil)], [.failed("Nexus didn't report your usage."), .failed("Nexus didn't report your usage.")])
+check("nexus plan without limits", nexus("true", #""status":"ok","monthlyUsedPercent":null,"sessionUsedPercent":null"#), .failed("Nexus doesn't report limits for this plan."))
+
 // MARK: Helpers
 
 check("countdown days", countdown(to: now.addingTimeInterval(5 * 86400 + 6 * 3600), from: now), "5d 6h")
@@ -146,7 +167,7 @@ let us = Locale(identifier: "en_US")
 let balances = [Credits(amount: 12543.9), Credits(amount: 940.7), Credits(amount: 1_299_999), Credits(amount: 12.4, currency: "USD"), Credits(amount: 0.29, currency: "USD"), Credits()]
 check("credit balances", balances.map { $0.figure(locale: us) }, ["12,543", "940", "1.29M", "$12.40", "$0.29", nil])
 check("credit balances in the menu bar", balances.map { $0.shortText(locale: us) }, ["12.5K", "940 cr", "1.29M", "$12", "$0.29", "cr"])
-check("services that sell credits", ProviderID.allCases.filter { $0.creditsURL != nil }, [.claude, .codex, .grok, .kimi])
+check("services that sell credits", ProviderID.allCases.filter { $0.creditsURL != nil }, [.claude, .codex, .grok, .kimi, .nexus])
 check("the shell's PATH is searched too", CLI.searchPaths.contains("/usr/bin"), true)
 check("missing CLI", CLI.find("claude", in: ["/nonexistent"]), nil)
 check("output is read in full", try! CLI.run("/bin/sh", ["-c", "head -c 300000 /dev/zero | tr '\\0' a"], timeout: 10).count, 300_000)
@@ -182,7 +203,7 @@ try? FileManager.default.removeItem(at: sandbox)
     check("a hidden service leaves the menu bar", menuBarReadings(Store(states: [.grok: ProviderState(status: .ready(good))], hidden: [.grok])), [])
     let ordered = Store(states: [.claude: ProviderState(status: .ready(good)), .grok: ProviderState(status: .ready(good))], order: [.grok, .grok, .claude])
     check("the menu bar follows the order", menuBarReadings(ordered).map(\.id), [.grok, .claude])
-    check("services missing from a saved order are added", ordered.order, [.grok, .claude, .codex, .kimi, .antigravity])
+    check("services missing from a saved order are added", ordered.order, [.grok, .claude, .codex, .kimi, .antigravity, .nexus])
     var spent = good
     spent.windows[0].usedPercent = 100
     spent.credits = Credits(amount: 5000)
@@ -227,12 +248,12 @@ final class ClickableView<Content: View>: NSHostingView<Content> {
         settle(0.3)
     }
     drag(row: 0, by: 2)
-    check("drag down two places", store.order, [.codex, .grok, .claude, .kimi, .antigravity])
+    check("drag down two places", store.order, [.codex, .grok, .claude, .kimi, .antigravity, .nexus])
     drag(row: 4, by: -9)
-    check("drag past the top stops at the top", store.order, [.antigravity, .codex, .grok, .claude, .kimi])
+    check("drag past the top stops at the top", store.order, [.antigravity, .codex, .grok, .claude, .kimi, .nexus])
     drag(row: 1, by: 0.3)
-    check("a small nudge changes nothing", store.order, [.antigravity, .codex, .grok, .claude, .kimi])
-    check("hidden services stay hidden", store.shown, [.antigravity, .codex, .claude, .kimi])
+    check("a small nudge changes nothing", store.order, [.antigravity, .codex, .grok, .claude, .kimi, .nexus])
+    check("hidden services stay hidden", store.shown, [.antigravity, .codex, .claude, .kimi, .nexus])
     check("the order is saved", Store.savedOrder(), store.order)
     window.orderOut(nil)
 }
@@ -302,13 +323,13 @@ MainActor.assumeIsolated {
         }
         for dark in [false, true] {
             picture([.claude: usedUp(Credits(), "Session"), .codex: usedUp(Credits(amount: 12_500), "Weekly", resets: 0), .grok: usedUp(Credits(amount: 12.4, currency: "USD"), "Weekly"),
-                     .kimi: shown(.ready(kimi))], "credits-\(dark ? "dark" : "light")", folder, dark: dark)
+                     .nexus: shown(.ready(Usage(plan: nil, windows: nexusWindows(2.4, 48.87))))], "credits-\(dark ? "dark" : "light")", folder, dark: dark)
             let strip = NSImageView(image: menuBarImage([MenuBarReading(id: .claude, left: 50), MenuBarReading(id: .codex, left: 0, credits: Credits(amount: 12_500)),
                                                          MenuBarReading(id: .grok, left: 18), MenuBarReading(id: .kimi, left: 0, credits: Credits(amount: 940))], showsNumbers: true))
             picture(AnyView(HStack { MenuBarSample(view: strip) }.padding(8).background(dark ? Color(red: 0.12, green: 0.4, blue: 0.66) : Color(white: 0.93))), "menubar-credits-\(dark ? "dark" : "light")", folder, dark: dark)
         }
         let readings = [MenuBarReading(id: .claude, left: 72), MenuBarReading(id: .codex, left: 18), MenuBarReading(id: .grok, left: 6),
-                        MenuBarReading(id: .kimi, left: 50), MenuBarReading(id: .antigravity, left: 100)]
+                        MenuBarReading(id: .kimi, left: 50), MenuBarReading(id: .antigravity, left: 100), MenuBarReading(id: .nexus, left: 51)]
         for dark in [false, true] {
             let strip = NSImageView(image: menuBarImage(readings, showsNumbers: true))
             picture(AnyView(HStack(spacing: 20) { MenuBarSample(view: strip) }.padding(8).background(dark ? Color(red: 0.12, green: 0.4, blue: 0.66) : Color(white: 0.93))), "menubar-\(dark ? "dark" : "light")", folder, dark: dark)
